@@ -67,3 +67,14 @@ func (o *valueOverlay) valuesOf(expression *sitter.Node, treeData []byte, curren
 	}
 	return o.graph.resolve(node.Namespace), true
 }
+
+// hidesImport reports that the overlay binds name in the scope chain and
+// that the assignment graph resolves it to an import, as rand in
+// func f(rand io.Reader) when the file imports crypto/rand.
+func (cg *CallGraph) hidesImport(name, currentNamespace string) bool {
+	if _, local := cg.locals.lookup(name, currentNamespace); !local {
+		return false
+	}
+	binding, ok := searchSymbolInScopeChain(name, currentNamespace, cg)
+	return ok && cg.imported(binding.Namespace)
+}

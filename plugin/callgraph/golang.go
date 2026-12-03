@@ -22,9 +22,10 @@ var goProfile = languageProfile{
 		"call_expression":            goCallExpressionProcessor,
 		"composite_literal":          skipResultsProcessor,
 		"const_spec":                 goBindingProcessor,
-		"func_literal":               skipResultsProcessor,
-		"function_declaration":       functionDefinitionProcessor,
+		"func_literal":               goFuncLiteralProcessor,
+		"function_declaration":       goFunctionDeclarationProcessor,
 		"method_declaration":         goMethodDeclarationProcessor,
+		"range_clause":               goBindingProcessor,
 		"selector_expression":        goSelectorProcessor,
 		"short_var_declaration":      goBindingProcessor,
 		"slice_expression":           skipResultsProcessor,
@@ -80,6 +81,11 @@ func goBindingOf(node *sitter.Node) (goBinding, bool) {
 			return goBinding{}, false
 		}
 		return goBinding{names: ts.NamedChildren(node.ChildByFieldName("left")), values: node.ChildByFieldName("right")}, true
+	case "range_clause":
+		if !hasToken(node, ":=") {
+			return goBinding{}, false
+		}
+		return goBinding{names: ts.NamedChildren(node.ChildByFieldName("left")), declares: true}, true
 	case "var_spec", "const_spec":
 		binding := goBinding{values: node.ChildByFieldName("value"), declares: true}
 		for i := range int(node.ChildCount()) {
@@ -143,10 +149,10 @@ func goBindingProcessor(node *sitter.Node, treeData []byte, currentNamespace str
 			continue
 		}
 		overlay := callGraph.overlay()
+		if binding.declares {
+			overlay.declare(key, name)
+		}
 		if len(values) != len(binding.names) {
-			if binding.declares {
-				overlay.declare(key, name)
-			}
 			continue
 		}
 		for _, value := range values[i] {
@@ -263,6 +269,7 @@ func goCallExpressionProcessor(callNode *sitter.Node, treeData []byte, currentNa
 		if callGraph.profile.functionLiterals[function.Type()] {
 			// The body of an immediately called function runs in the caller, as
 			// in go func() { work() }()
+			goDeclareParameters(function, treeData, currentNamespace, callGraph)
 			processFunctionBody(function, treeData, currentNamespace, callGraph, metadata)
 			break
 		}
@@ -274,11 +281,14 @@ func goCallExpressionProcessor(callNode *sitter.Node, treeData []byte, currentNa
 		callGraph.addUnresolved(currentNamespace, functionNode, function, treeData, reason)
 	}
 
+	hidden := goHidesImport(chainRoot(function, "selector_expression", "operand"), treeData, currentNamespace, callGraph)
 	for _, callee := range callees {
 		ref := callGraph.reference(callee, CallCall, functionNode, callArguments)
 		ref.Unbound = unbound
 		callGraph.addCall(currentNamespace, nil, ref)
-		result.addAssignments(callGraph.importedValue(callee))
+		if !hidden {
+			result.addAssignments(callGraph.importedValue(callee))
+		}
 	}
 
 	return result
@@ -297,6 +307,8 @@ func goSelectorProcessor(node *sitter.Node, treeData []byte, currentNamespace st
 	root, names := goSelectorChain(node, treeData, callGraph)
 	switch {
 	case root == nil:
+		return skipResultsProcessor(node, treeData, currentNamespace, callGraph, metadata)
+	case goHidesImport(root, treeData, currentNamespace, callGraph):
 		return skipResultsProcessor(node, treeData, currentNamespace, callGraph, metadata)
 	case root.Type() == "identifier":
 		if values, ok := goImportedNames(root, names, treeData, currentNamespace, callGraph); ok {
@@ -528,7 +540,65 @@ func goMethodDeclarationProcessor(methodDefNode *sitter.Node, treeData []byte, c
 	}
 
 	callGraph.addDefinition(methodNamespace, methodDefNode)
+	goDeclareParameters(methodDefNode, treeData, methodNamespace, callGraph)
 	return processFunctionBody(methodDefNode, treeData, methodNamespace, callGraph, metadata)
+}
+
+// goFunctionDeclarationProcessor declares the parameters of a function and
+// processes it as functionDefinitionProcessor does.
+func goFunctionDeclarationProcessor(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
+	if node == nil {
+		return newProcessorResult()
+	}
+	if name := node.ChildByFieldName("name"); name != nil {
+		goDeclareParameters(node, treeData, currentNamespace+namespaceSeparator+name.Content(treeData), callGraph)
+	}
+	return functionDefinitionProcessor(node, treeData, currentNamespace, callGraph, metadata)
+}
+
+// goFuncLiteralProcessor declares the parameters of a function literal in
+// the current namespace, where its body runs, and processes it with no
+// value, as a composite literal.
+func goFuncLiteralProcessor(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
+	if node == nil {
+		return newProcessorResult()
+	}
+	goDeclareParameters(node, treeData, currentNamespace, callGraph)
+	return skipResultsProcessor(node, treeData, currentNamespace, callGraph, metadata)
+}
+
+// goDeclareParameters declares the receiver and the parameters of a
+// function in namespace, with no value, when the name is also the name of
+// an import. Only such a parameter changes a value, so the other ones take
+// no room in the overlay. A parameter of a function literal belongs to the
+// function that holds the literal, so it hides the import in all of that
+// function. This is a known uncovered case.
+func goDeclareParameters(function *sitter.Node, treeData []byte, namespace string, callGraph *CallGraph) {
+	for _, field := range []string{"receiver", "parameters"} {
+		list := function.ChildByFieldName(field)
+		if list == nil {
+			continue
+		}
+		for _, parameter := range ts.NamedChildren(list) {
+			for i := range int(parameter.ChildCount()) {
+				if parameter.FieldNameForChild(i) != "name" {
+					continue
+				}
+				name := parameter.Child(i)
+				if binding, ok := searchSymbolInScopeChain(name.Content(treeData), namespace, callGraph); ok && callGraph.imported(binding.Namespace) {
+					callGraph.overlay().declare(namespace+namespaceSeparator+name.Content(treeData), name)
+				}
+			}
+		}
+	}
+}
+
+// goHidesImport reports that node is a local name that hides an import of
+// the same name, as rand in func f(rand io.Reader). Such a name gives no
+// import value. Its callee stays the import, so the edges do not change.
+func goHidesImport(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph) bool {
+	node = callGraph.unwrap(node)
+	return node != nil && node.Type() == "identifier" && callGraph.hidesImport(node.Content(treeData), currentNamespace)
 }
 
 // extractGoReceiverType returns the type name of a receiver, as MyType for

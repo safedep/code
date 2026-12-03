@@ -511,3 +511,37 @@ func TestGoLocalValuesStopAtTheirLimit(t *testing.T) {
 	assert.Equal(t, []ArgumentValue{literalValue("0")}, args[0].Values)
 	assert.Equal(t, []ArgumentValue{{Namespace: "big.go//main//x29999"}}, args[1].Values, "a name past the limit keeps the value of today")
 }
+
+func TestGoLocalThatHidesAnImportGivesNoImportValue(t *testing.T) {
+	const imports = "\t\"crypto/rand\"\n\t\"crypto/tls\"\n\t\"fmt\"\n"
+	cases := []struct {
+		name string
+		body string
+		want []ArgumentValue
+	}{
+		{name: "parameter", body: "func f(rand cfg) {\n\tfmt.Println(rand.Reader)\n}\n", want: []ArgumentValue{}},
+		{name: "parameter as the argument", body: "func f(rand cfg) {\n\tfmt.Println(rand)\n}\n", want: []ArgumentValue{}},
+		{name: "short declaration", body: "func f() {\n\ttls := cfg{}\n\tfmt.Println(tls.MinVersion)\n}\n", want: []ArgumentValue{}},
+		{name: "range", body: "func f(cs []cfg) {\n\tfor _, tls := range cs {\n\t\tfmt.Println(tls.MinVersion)\n\t}\n}\n", want: []ArgumentValue{}},
+		{name: "receiver", body: "func (rand R) f() {\n\tfmt.Println(rand.Reader)\n}\n", want: []ArgumentValue{}},
+		{name: "parameter of a function literal", body: "func f() {\n\tg(func(rand cfg) { fmt.Println(rand.Reader) })\n}\n", want: []ArgumentValue{}},
+		{name: "call of a parameter", body: "func f(rand func() int) {\n\tfmt.Println(rand())\n}\n", want: []ArgumentValue{}},
+		{name: "local with a value", body: "func f() {\n\trand := 5\n\tfmt.Println(rand)\n}\n", want: []ArgumentValue{literalValue("5")}},
+		{name: "use before the local", body: "func f() {\n\tfmt.Println(rand.Reader)\n\trand := 1\n\t_ = rand\n}\n", want: []ArgumentValue{{Namespace: "crypto//rand//Reader"}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cg := buildAndClose(t, goLanguage(t), "a.go", goFile(imports, tc.body))
+			args := argumentsOf(t, cg, "fmt//Println")
+			require.Len(t, args, 1)
+			assert.Equal(t, tc.want, args[0].Values)
+		})
+	}
+}
+
+func TestGoLocalThatHidesAnImportKeepsItsCallee(t *testing.T) {
+	source := goFile("\t\"crypto/rand\"\n\t\"fmt\"\n", "func f(rand func() int) {\n\tfmt.Println(rand())\n}\n")
+	cg := buildAndClose(t, goLanguage(t), "a.go", source)
+
+	assert.Equal(t, []string{"rand", "fmt//Println"}, calleesOf(cg, "a.go//f"), "the edge of a call keeps the import as today")
+}

@@ -382,12 +382,16 @@ func resolveCallArguments(argumentsListNode *sitter.Node, treeData []byte, curre
 
 // valuesOf returns the terminal values of an expression and the result of
 // its processor. A local name that the overlay binds gives the values of
-// the overlay.
+// the overlay, and none when it has no value and hides an import.
 func (cg *CallGraph) valuesOf(expression *sitter.Node, result processorResult, treeData []byte, currentNamespace string) []*assignmentNode {
-	if values, ok := cg.locals.valuesOf(cg.unwrap(expression), treeData, currentNamespace); ok {
+	expression = cg.unwrap(expression)
+	if values, ok := cg.locals.valuesOf(expression, treeData, currentNamespace); ok {
 		return values
 	}
 	values := []*assignmentNode{}
+	if expression != nil && expression.Type() == "identifier" && cg.hidesImport(expression.Content(treeData), currentNamespace) {
+		return values
+	}
 	for _, node := range result.ImmediateAssignments {
 		values = append(values, cg.assignmentGraph.terminals(node)...)
 	}
