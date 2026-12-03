@@ -33,6 +33,9 @@ var kotlinProfile = shapedProfile(languageProfile{
 	},
 	strings:      stringShape{interpolations: map[string]bool{"interpolated_expression": true}},
 	argumentList: "value_arguments",
+	namedArguments: map[string]namedArgumentShape{
+		"value_argument": {name: typed("simple_identifier"), separator: "="},
+	},
 	processors: map[string]nodeProcessor{
 		"simple_identifier":           identifierProcessor,
 		"object_literal":              kotlinObjectLiteralProcessor,

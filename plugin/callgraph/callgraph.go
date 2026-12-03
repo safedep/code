@@ -22,11 +22,34 @@ const (
 )
 
 // CallArgument is one argument of a call. In foo(a, b, c), the call has
-// three arguments.
+// three arguments. An argument keeps the place that the source gives it, so
+// a keyword argument comes after the positional arguments. A comment takes
+// no place.
 type CallArgument struct {
+	// Name is the keyword of a keyword argument, as key_size in
+	// f(key_size=2048). It is empty for a positional argument.
+	Name string `json:",omitempty"`
+
 	// Values are the terminal values that the argument resolves to. An
 	// argument can resolve to more than one value, as a after a = 1 and a = 2.
 	Values []ArgumentValue
+}
+
+// FindArgument returns the argument that a call binds to a parameter: the
+// argument with the name, or else the positional argument at index. A
+// negative index reads by name only. An empty name reads by index only.
+func FindArgument(arguments []CallArgument, index int, name string) (CallArgument, bool) {
+	if name != "" {
+		for _, argument := range arguments {
+			if argument.Name == name {
+				return argument, true
+			}
+		}
+	}
+	if index < 0 || index >= len(arguments) || arguments[index].Name != "" {
+		return CallArgument{}, false
+	}
+	return arguments[index], true
 }
 
 // ArgumentValue is one value of an argument.
@@ -194,14 +217,15 @@ func (cg *CallGraph) Dump(w io.Writer) error {
 	return err
 }
 
-// DfsResultItem is one node that DFS reached. Site and Text give the call
-// that reached it, and are empty for a node that DFS starts from.
+// DfsResultItem is one node that DFS reached. Site, Text and Kind give the
+// call that reached it, and are empty for a node that DFS starts from.
 type DfsResultItem struct {
 	Namespace string
 	Node      *CallGraphNode
 	Caller    *CallGraphNode
 	Site      ast.NodePosition
 	Text      string
+	Kind      CallKind
 	Arguments []CallArgument
 	Depth     int
 	Terminal  bool
@@ -271,6 +295,7 @@ func (cg *CallGraph) dfsUtil(namespace string, caller *CallGraphNode, call CallR
 					Caller:    caller,
 					Site:      call.Site,
 					Text:      call.Text,
+					Kind:      call.Kind,
 					Arguments: call.Arguments,
 					Depth:     depth,
 					Terminal:  true,
@@ -288,6 +313,7 @@ func (cg *CallGraph) dfsUtil(namespace string, caller *CallGraphNode, call CallR
 		Caller:    caller,
 		Site:      call.Site,
 		Text:      call.Text,
+		Kind:      call.Kind,
 		Arguments: call.Arguments,
 		Depth:     depth,
 		Terminal:  !callgraphNodeExists || len(callgraphNode.CallsTo) == 0,

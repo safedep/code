@@ -49,7 +49,10 @@ var pythonProfile = languageProfile{
 		quotes:         map[string]bool{"string_start": true, "string_end": true},
 		interpolations: map[string]bool{"interpolation": true},
 	},
-	argumentList:     "argument_list",
+	argumentList: "argument_list",
+	namedArguments: map[string]namedArgumentShape{
+		"keyword_argument": {name: named("name"), value: named("value"), separator: "="},
+	},
 	functionLiterals: map[string]bool{"lambda": true},
 	valueRoots: map[string]bool{
 		"call":       true,

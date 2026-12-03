@@ -26,6 +26,7 @@ type MatchedEvidence struct {
 	Callee    *CallGraphNode
 	Site      ast.NodePosition
 	Text      string
+	Kind      CallKind
 	Arguments []CallArgument
 }
 
@@ -105,6 +106,7 @@ func (sm *SignatureMatcher) MatchSignatures(cg *CallGraph) ([]SignatureMatchResu
 					Callee:    calleeOf(item),
 					Site:      item.Site,
 					Text:      item.Text,
+					Kind:      item.Kind,
 					Arguments: item.Arguments,
 				})
 			}

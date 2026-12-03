@@ -3,6 +3,7 @@ package callgraph
 import (
 	"strings"
 
+	"github.com/safedep/code/pkg/ts"
 	"github.com/safedep/dry/log"
 	sitter "github.com/smacker/go-tree-sitter"
 )
@@ -340,7 +341,8 @@ func identifierProcessor(identifierNode *sitter.Node, treeData []byte, currentNa
 
 // resolveCallArguments gives one CallArgument for each argument, in the
 // order of the call, with the terminal values of the argument. An argument
-// with no value keeps its place as an empty CallArgument.
+// with no value keeps its place as an empty CallArgument. A comment gets no
+// CallArgument. The name of a named argument is no value.
 func resolveCallArguments(argumentsListNode *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) []CallArgument {
 	if argumentsListNode == nil {
 		return []CallArgument{}
@@ -353,15 +355,15 @@ func resolveCallArguments(argumentsListNode *sitter.Node, treeData []byte, curre
 		return []CallArgument{}
 	}
 
-	result := make([]CallArgument, argumentsListNode.NamedChildCount())
-
-	for i := 0; uint32(i) < argumentsListNode.NamedChildCount(); i++ {
-		childNode := argumentsListNode.NamedChild(i)
-		if childNode == nil {
+	children := ts.NamedChildren(argumentsListNode)
+	result := make([]CallArgument, 0, len(children))
+	for _, childNode := range children {
+		if callGraph.profile.ignored[childNode.Type()] {
 			continue
 		}
 
-		childProcessorResult := processNode(childNode, treeData, currentNamespace, callGraph, metadata)
+		name, valueNode := callGraph.profile.argument(childNode, treeData)
+		childProcessorResult := processNode(valueNode, treeData, currentNamespace, callGraph, metadata)
 
 		resolvedTerminalAssignmentNodes := []*assignmentNode{}
 		for _, assignmentNode := range childProcessorResult.ImmediateAssignments {
@@ -369,7 +371,9 @@ func resolveCallArguments(argumentsListNode *sitter.Node, treeData []byte, curre
 			resolvedTerminalAssignmentNodes = append(resolvedTerminalAssignmentNodes, resolvedNodes...)
 		}
 
-		result[i] = callGraph.assignmentGraph.argumentOf(resolvedTerminalAssignmentNodes)
+		argument := callGraph.assignmentGraph.argumentOf(resolvedTerminalAssignmentNodes)
+		argument.Name = name
+		result = append(result, argument)
 	}
 
 	return result

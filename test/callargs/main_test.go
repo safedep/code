@@ -286,17 +286,6 @@ func lastSegment(ns string) string {
 	return ns
 }
 
-// named returns the argument with the name. It reads the field by
-// reflection, so the harness builds against an API with no Name.
-func named(args []callgraph.CallArgument, name string) (callgraph.CallArgument, bool) {
-	for _, a := range args {
-		if f := reflect.ValueOf(a).FieldByName("Name"); f.IsValid() && f.String() == name {
-			return a, true
-		}
-	}
-	return callgraph.CallArgument{}, false
-}
-
 // properties returns the properties of an object argument. It reads the
 // field by reflection, so the harness builds against an API with no
 // Properties.
@@ -399,7 +388,7 @@ func evaluate(cg *callgraph.CallGraph, site Site) (string, string) {
 func slotArgument(args []callgraph.CallArgument, site Site) (callgraph.CallArgument, bool) {
 	switch site.Slot.Kind {
 	case "kw", "field":
-		if arg, ok := named(args, site.Slot.Name); ok {
+		if arg, ok := callgraph.FindArgument(args, -1, site.Slot.Name); ok {
 			return arg, true
 		}
 		if site.Slot.Kind == "kw" && site.Written >= 0 && site.Written < len(args) {
@@ -412,7 +401,7 @@ func slotArgument(args []callgraph.CallArgument, site Site) (callgraph.CallArgum
 	case "prop":
 		if site.Slot.Index < len(args) {
 			if props, ok := properties(args[site.Slot.Index]); ok {
-				return named(props, site.Slot.Name)
+				return callgraph.FindArgument(props, -1, site.Slot.Name)
 			}
 		}
 	}

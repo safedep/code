@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/safedep/code/core"
+	sitter "github.com/smacker/go-tree-sitter"
 )
 
 // languageProfile is what the call graph knows of one language. Each
@@ -66,6 +67,10 @@ type languageProfile struct {
 	// argumentList is the node type of the arguments of a call.
 	argumentList string
 
+	// namedArguments are the node types of an argument that a call can
+	// pass by name, as key_size=2048 in Python.
+	namedArguments map[string]namedArgumentShape
+
 	// functionLiterals are the node types of a function with no name, as a
 	// lambda. A call of one runs its body in the caller.
 	functionLiterals map[string]bool
@@ -117,6 +122,44 @@ type memberShape struct {
 	object childRef
 	name   childRef
 	index  bool
+}
+
+// namedArgumentShape names the parts of a named argument. separator is the
+// token between the name and the value. A node with no separator is a
+// positional argument, as a Kotlin value_argument with no name. An empty
+// value means the last named child.
+type namedArgumentShape struct {
+	name      childRef
+	value     childRef
+	separator string
+}
+
+// argument returns the name and the value node of an argument. A
+// positional argument has no name and is its own value node.
+func (p *languageProfile) argument(node *sitter.Node, treeData []byte) (string, *sitter.Node) {
+	shape, ok := p.namedArguments[node.Type()]
+	if !ok || !hasToken(node, shape.separator) {
+		return "", node
+	}
+	name := shape.name.of(node)
+	value := shape.value.of(node)
+	if shape.value.empty() && node.NamedChildCount() > 0 {
+		value = node.NamedChild(int(node.NamedChildCount()) - 1)
+	}
+	if name == nil || value == nil {
+		return "", node
+	}
+	return name.Content(treeData), value
+}
+
+// hasToken reports whether a child of node with no name is the token.
+func hasToken(node *sitter.Node, token string) bool {
+	for i := range int(node.ChildCount()) {
+		if child := node.Child(i); !child.IsNamed() && child.Type() == token {
+			return true
+		}
+	}
+	return false
 }
 
 // stringShape names the node types of a string literal and of its parts.
