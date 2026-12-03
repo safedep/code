@@ -99,6 +99,12 @@ const (
 	// wildcard import, as from os import *.
 	CallWildcardImport CallKind = "wildcard-import"
 
+	// CallLiteral is a Go composite literal of an imported type, as
+	// tls.Config{MinVersion: tls.VersionTLS12}. The callee is the type, the
+	// site is the type, and each field is an argument: a keyed field has
+	// its Name. It calls no code.
+	CallLiteral CallKind = "literal"
+
 	// CallSynthetic is an edge that no call in the source makes: from the
 	// instance to a method, from a class to its constructor method, and
 	// from the root to the entry function or to each Go function. It has

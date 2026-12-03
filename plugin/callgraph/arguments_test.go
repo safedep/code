@@ -3,6 +3,8 @@ package callgraph
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1049,4 +1051,99 @@ func TestPropertyWithTooManyValuesGivesNone(t *testing.T) {
 	cg := buildAndClose(t, pythonLanguage(t), "a.py", source.String())
 
 	assert.Equal(t, []CallArgument{property("a"), property("b", literalValue("1"))}, argumentsOf(t, cg, "jwt//encode")[0].Properties)
+}
+
+// referencesOf returns the references of the kind from all callers.
+func referencesOf(cg *CallGraph, kind CallKind) []CallReference {
+	var found []CallReference
+	for _, namespace := range slices.Sorted(maps.Keys(cg.Nodes)) {
+		for _, ref := range cg.Nodes[namespace].CallsTo {
+			if ref.Kind == kind {
+				found = append(found, ref)
+			}
+		}
+	}
+	return found
+}
+
+func TestGoStructLiteralOfAnImportedTypeIsALiteralEdge(t *testing.T) {
+	const imports = "\t\"crypto/tls\"\n\t\"crypto/x509\"\n\t\"crypto/x509/pkix\"\n\n\t\"example.com/gen\"\n"
+	type edge struct {
+		callee    string
+		arguments []CallArgument
+	}
+	value := func(namespace string) []ArgumentValue { return []ArgumentValue{{Namespace: namespace}} }
+	cases := []struct {
+		name string
+		body string
+		want []edge
+	}{
+		{
+			name: "keyed fields",
+			body: "func f() {\n\t_ = &tls.Config{MinVersion: tls.VersionTLS10, InsecureSkipVerify: true}\n}\n",
+			want: []edge{{"crypto//tls//Config", []CallArgument{
+				{Name: "MinVersion", Values: value("crypto//tls//VersionTLS10")},
+				{Name: "InsecureSkipVerify", Values: []ArgumentValue{literalValue("true")}},
+			}}},
+		},
+		{
+			name: "nested literal and positional fields",
+			body: "func f() {\n\t_ = x509.Certificate{pkix.Name{CommonName: \"x\"}, 1}\n}\n",
+			want: []edge{
+				{"crypto//x509//pkix//Name", []CallArgument{{Name: "CommonName", Values: []ArgumentValue{literalValue(`"x"`)}}}},
+				{"crypto//x509//Certificate", []CallArgument{{Values: value("crypto//x509//pkix//Name")}, {Values: []ArgumentValue{literalValue("1")}}}},
+			},
+		},
+		{
+			name: "generic type",
+			body: "func f() {\n\t_ = gen.Box[int]{V: 1}\n}\n",
+			want: []edge{{"example.com//gen//Box", []CallArgument{{Name: "V", Values: []ArgumentValue{literalValue("1")}}}}},
+		},
+		{
+			name: "local type, slice and map",
+			body: "type local struct{ A int }\n\nfunc f(c tls.Certificate) {\n\t_ = local{A: 1}\n\t_ = []tls.Certificate{c}\n\t_ = map[string]tls.Config{}\n}\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cg := buildAndClose(t, goLanguage(t), "a.go", goFile(imports, tc.body))
+			var got []edge
+			for _, ref := range referencesOf(cg, CallLiteral) {
+				got = append(got, edge{ref.CalleeNamespace, ref.Arguments})
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestGoStructLiteralEdgeKeepsTheOtherEdges(t *testing.T) {
+	source := goFile("\t\"crypto/tls\"\n\t\"net\"\n", "func f(a string) {\n\tcfg := &tls.Config{MinVersion: version()}\n\ttls.Listen(\"tcp\", a, cfg)\n\tnet.Listen(\"tcp\", a)\n}\n\nfunc version() uint16 { return 0 }\n")
+	cg := buildAndClose(t, goLanguage(t), "a.go", source)
+
+	assert.Equal(t, []string{"a.go//f//version", "crypto//tls//Config", "crypto//tls//Listen", "net//Listen"}, calleesOf(cg, "a.go//f"))
+	literal := referencesOf(cg, CallLiteral)
+	require.Len(t, literal, 1)
+	assert.Equal(t, "tls", literal[0].Receiver)
+	assert.Equal(t, "Config", literal[0].Method)
+	assert.Equal(t, "tls.Config", literal[0].Text, "the site is the type")
+	args := argumentsOf(t, cg, "crypto//tls//Listen")
+	require.Len(t, args, 3)
+	assert.Equal(t, []ArgumentValue{{Namespace: "crypto//tls//Config"}}, args[2].Values, "the value of the literal is its type")
+}
+
+func TestSignatureMatchesAGoStructLiteral(t *testing.T) {
+	source := goFile("\t\"crypto/tls\"\n", "func f() {\n\t_ = &tls.Config{MinVersion: tls.VersionTLS10}\n}\n")
+	cg := buildAndClose(t, goLanguage(t), "a.go", source)
+
+	matcher, err := NewSignatureMatcher([]*callgraphv1.Signature{callSignature("tls.config", core.LanguageCodeGo, MatchAny, "crypto/tls/Config")})
+	require.NoError(t, err)
+	results, err := matcher.MatchSignatures(cg)
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	evidences := results[0].MatchedConditions[0].Evidences
+	require.Len(t, evidences, 1)
+	assert.Equal(t, CallLiteral, evidences[0].Kind)
+	field, found := FindArgument(evidences[0].Arguments, -1, "MinVersion")
+	require.True(t, found)
+	assert.Equal(t, []ArgumentValue{{Namespace: "crypto//tls//VersionTLS10"}}, field.Values)
 }
