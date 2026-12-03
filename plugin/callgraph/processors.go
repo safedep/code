@@ -409,18 +409,31 @@ func (ag *assignmentGraph) lookup(symbol string, currentNamespace string) (*assi
 		return nil, false
 	}
 
-	for i := strings.Count(currentNamespace, namespaceSeparator) + 1; i >= 0; i-- {
-		searchNamespace := strings.Join(strings.Split(currentNamespace, namespaceSeparator)[:i], namespaceSeparator) + namespaceSeparator + symbol
-		if i == 0 {
-			searchNamespace = symbol
+	// scopes holds the end of each scope of the chain, from the outermost:
+	// the start of each separator, as strings.Split finds them, and the end
+	// of the namespace. The keys go through one buffer, so a miss allocates
+	// nothing.
+	var scopesArray [16]int
+	scopes := scopesArray[:0]
+	for start := 0; ; {
+		i := strings.Index(currentNamespace[start:], namespaceSeparator)
+		if i < 0 {
+			break
 		}
-		searchedAssignmentNode, exists := ag.Assignments[searchNamespace]
-		if exists {
-			return searchedAssignmentNode, true
+		scopes = append(scopes, start+i)
+		start += i + len(namespaceSeparator)
+	}
+	scopes = append(scopes, len(currentNamespace))
+
+	var keyArray [256]byte
+	for i := len(scopes) - 1; i >= 0; i-- {
+		key := append(append(append(keyArray[:0], currentNamespace[:scopes[i]]...), namespaceSeparator...), symbol...)
+		if node, exists := ag.Assignments[string(key)]; exists {
+			return node, true
 		}
 	}
-
-	return nil, false
+	node, exists := ag.Assignments[symbol]
+	return node, exists
 }
 
 // variableDeclaratorProcessor assigns the values of the initializer to the
