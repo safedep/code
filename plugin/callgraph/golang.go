@@ -55,11 +55,12 @@ var goProfile = languageProfile{
 	members: map[string]memberShape{
 		"selector_expression": {object: named("operand"), name: named("field")},
 	},
-	argumentList:      "argument_list",
-	functionLiterals:  map[string]bool{"func_literal": true},
-	valueRoots:        map[string]bool{"call_expression": true, "composite_literal": true, "unary_expression": true, "type_assertion_expression": true},
-	bindFileValues:    goBindFileValues,
-	declareParameters: goDeclareParameters,
+	argumentList:     "argument_list",
+	functionLiterals: map[string]bool{"func_literal": true},
+	valueRoots:       map[string]bool{"call_expression": true, "composite_literal": true, "unary_expression": true, "type_assertion_expression": true},
+	bindFileValues:   goBindFileValues,
+	overlayScopes:    true,
+	localValues:      true,
 }
 
 // goBinding is a declaration or an assignment of local names, as
@@ -107,17 +108,17 @@ func goBindingOf(node *sitter.Node) (goBinding, bool) {
 
 // key returns the overlay key of a name of the binding. It reports false
 // for a name that binds nothing, as _ or a field.
-func (b goBinding) key(name *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph) (string, bool) {
+func (b goBinding) key(name *sitter.Node, treeData []byte, scope string, callGraph *CallGraph) (string, bool) {
 	if name.Type() != "identifier" || name.Content(treeData) == "_" {
 		return "", false
 	}
 	text := name.Content(treeData)
 	if !b.declares {
-		if existing, ok := callGraph.locals.local(text, currentNamespace); ok {
+		if existing, ok := callGraph.locals.local(text, scope); ok {
 			return existing.Namespace, true
 		}
 	}
-	return currentNamespace + namespaceSeparator + text, true
+	return scope + namespaceSeparator + text, true
 }
 
 // goBindingProcessor binds the names of a declaration or an assignment to
@@ -138,21 +139,28 @@ func goBindingProcessor(node *sitter.Node, treeData []byte, currentNamespace str
 	// A binding with no values, as the name of a type switch, declares its
 	// names before the cases that it holds.
 	if binding.values == nil {
-		binding.declare(treeData, currentNamespace, callGraph)
+		binding.declare(treeData, callGraph.scopeOf(metadata), callGraph)
 		return processChildren(node, treeData, currentNamespace, callGraph, metadata)
 	}
 
 	walk := goBindingWalk{binding: binding}
 	result := processChildrenWith(node, treeData, currentNamespace, callGraph, metadata, walk.child)
 	if binding.declares {
-		binding.declare(treeData, currentNamespace, callGraph)
+		binding.declare(treeData, callGraph.scopeOf(metadata), callGraph)
 	}
 	if len(walk.values) != len(binding.names) {
 		return result
 	}
 	for i, name := range binding.names {
-		if key, ok := binding.key(name, treeData, currentNamespace, callGraph); ok {
-			for _, value := range walk.values[i] {
+		key, ok := binding.key(name, treeData, callGraph.scopeOf(metadata), callGraph)
+		if !ok {
+			continue
+		}
+		// The assignment graph gives an unbound name of the function as its
+		// own value, so n = n * 2 reads n back. It is no value of n.
+		self := currentNamespace + namespaceSeparator + name.Content(treeData)
+		for _, value := range walk.values[i] {
+			if value.Namespace != self {
 				callGraph.overlay().bind(key, name, value)
 			}
 		}
@@ -161,9 +169,9 @@ func goBindingProcessor(node *sitter.Node, treeData []byte, currentNamespace str
 }
 
 // declare declares each name of the binding with no value.
-func (b goBinding) declare(treeData []byte, currentNamespace string, callGraph *CallGraph) {
+func (b goBinding) declare(treeData []byte, scope string, callGraph *CallGraph) {
 	for _, name := range b.names {
-		if key, ok := b.key(name, treeData, currentNamespace, callGraph); ok {
+		if key, ok := b.key(name, treeData, scope, callGraph); ok {
 			callGraph.overlay().declare(key, name)
 		}
 	}
@@ -186,7 +194,7 @@ func (w *goBindingWalk) child(child *sitter.Node, treeData []byte, currentNamesp
 func (w *goBindingWalk) element(element *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
 	result := processNode(element, treeData, currentNamespace, callGraph, metadata)
 	if element.IsNamed() && !callGraph.profile.ignored[element.Type()] {
-		w.values = append(w.values, callGraph.valuesOf(element, result, treeData, currentNamespace))
+		w.values = append(w.values, callGraph.valuesOf(element, result, treeData, currentNamespace, callGraph.scopeOf(metadata)))
 	}
 	return result
 }
@@ -314,7 +322,7 @@ func goCallExpressionProcessor(callNode *sitter.Node, treeData []byte, currentNa
 		callGraph.addUnresolved(currentNamespace, functionNode, function, treeData, reason)
 	}
 
-	hidden := goHidesImport(chainRoot(function, "selector_expression", "operand"), treeData, currentNamespace, callGraph)
+	hidden := goHidesImport(chainRoot(function, "selector_expression", "operand"), treeData, currentNamespace, callGraph.scopeOf(metadata), callGraph)
 	for _, callee := range callees {
 		ref := callGraph.reference(callee, CallCall, functionNode, callArguments)
 		ref.Unbound = unbound
@@ -341,7 +349,7 @@ func goSelectorProcessor(node *sitter.Node, treeData []byte, currentNamespace st
 	switch {
 	case root == nil:
 		return skipResultsProcessor(node, treeData, currentNamespace, callGraph, metadata)
-	case goHidesImport(root, treeData, currentNamespace, callGraph):
+	case goHidesImport(root, treeData, currentNamespace, callGraph.scopeOf(metadata), callGraph):
 		return skipResultsProcessor(node, treeData, currentNamespace, callGraph, metadata)
 	case root.Type() == "identifier":
 		if values, ok := goImportedNames(root, names, treeData, currentNamespace, callGraph); ok {
@@ -576,55 +584,21 @@ func goMethodDeclarationProcessor(methodDefNode *sitter.Node, treeData []byte, c
 	return processFunctionBody(methodDefNode, treeData, methodNamespace, callGraph, metadata)
 }
 
-// goFuncLiteralProcessor declares the parameters of a function literal in
-// the current namespace, where its body runs, and processes it with no
-// value, as a composite literal. A literal at the top level of the file
-// declares nothing, so that its parameter does not hide a name for the
-// whole file.
+// goFuncLiteralProcessor processes a function literal in a value position
+// with no value, as a composite literal, in an overlay scope of its own.
 func goFuncLiteralProcessor(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
 	if node == nil {
 		return newProcessorResult()
 	}
-	if currentNamespace != callGraph.FileName {
-		goDeclareParameters(node, treeData, currentNamespace, callGraph)
-	}
-	return skipResultsProcessor(node, treeData, currentNamespace, callGraph, metadata)
-}
-
-// goDeclareParameters declares the receiver, the parameters and the named
-// results of a function in namespace, with no value, when the name is the
-// name of an import or of a name that the overlay holds. Only such a
-// parameter changes a value, so the other ones take no room in the
-// overlay. A parameter of a function literal belongs to the function that
-// holds the literal, so it hides the name in all of that function. This is
-// a known uncovered case.
-func goDeclareParameters(function *sitter.Node, treeData []byte, namespace string, callGraph *CallGraph) {
-	for _, field := range []string{"receiver", "parameters", "result"} {
-		list := function.ChildByFieldName(field)
-		if list == nil || list.Type() != "parameter_list" {
-			continue
-		}
-		for _, parameter := range ts.NamedChildren(list) {
-			for i := range int(parameter.ChildCount()) {
-				name := parameter.Child(i)
-				if parameter.FieldNameForChild(i) != "name" || name.Type() != "identifier" {
-					continue
-				}
-				text := name.Content(treeData)
-				if _, local := callGraph.locals.local(text, namespace); local || callGraph.importName(text, namespace) {
-					callGraph.overlay().declare(namespace+namespaceSeparator+text, name)
-				}
-			}
-		}
-	}
+	return skipResultsProcessor(node, treeData, currentNamespace, callGraph, callGraph.enterFunction(node, treeData, currentNamespace, metadata))
 }
 
 // goHidesImport reports that node is a local name that hides an import of
 // the same name, as rand in func f(rand io.Reader). Such a name gives no
 // import value. Its callee stays the import, so the edges do not change.
-func goHidesImport(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph) bool {
+func goHidesImport(node *sitter.Node, treeData []byte, currentNamespace, scope string, callGraph *CallGraph) bool {
 	node = callGraph.unwrap(node)
-	return node != nil && node.Type() == "identifier" && callGraph.hidesImport(node.Content(treeData), currentNamespace)
+	return node != nil && node.Type() == "identifier" && callGraph.hidesImport(node.Content(treeData), currentNamespace, scope)
 }
 
 // extractGoReceiverType returns the type name of a receiver, as MyType for

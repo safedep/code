@@ -518,7 +518,7 @@ func TestGoLocalValuesStopAtTheirLimit(t *testing.T) {
 
 	require.Equal(t, []TruncationKind{TruncationLocalValues}, truncationKinds(cg))
 	assert.Positive(t, cg.Truncations()[0].Line)
-	assert.True(t, strings.HasPrefix(cg.Truncations()[0].Namespace, "big.go//main//x"), cg.Truncations()[0].Namespace)
+	assert.Contains(t, cg.Truncations()[0].Namespace, "//x")
 	args := argumentsOf(t, cg, "fmt//Println")
 	require.Len(t, args, 2)
 	assert.Equal(t, []ArgumentValue{{Namespace: "big.go//main//x0"}}, args[0].Values, "past the limit the overlay gives no value")
@@ -884,4 +884,54 @@ func TestObjectWithTooManyValuesGivesNoProperty(t *testing.T) {
 
 	assert.Nil(t, argumentsOf(t, cg, "f")[0].Properties)
 	assert.Empty(t, cg.Truncations(), "the limit of the model records nothing")
+}
+
+func TestObjectOfAnotherScopeGivesNoProperty(t *testing.T) {
+	cases := []struct {
+		name     string
+		language core.Language
+		file     string
+		source   string
+	}{
+		{name: "sibling callback", language: javascriptLanguage(t), file: "a.js", source: "it('a', () => { const config = { secret: 'x' }; });\nit('b', () => { const config = make(); f(config); });\n"},
+		{name: "function expression parameter", language: javascriptLanguage(t), file: "a.js", source: "const o = { a: 1 };\nx.on('e', function (o) { f(o); });\n"},
+		{name: "generator parameter", language: javascriptLanguage(t), file: "a.js", source: "const o = { a: 1 };\nfunction* g(o) { f(o); }\n"},
+		{name: "destructured parameter", language: javascriptLanguage(t), file: "a.js", source: "const o = { a: 1 };\nfunction g({ o }) { f(o); }\n"},
+		{name: "array parameter", language: javascriptLanguage(t), file: "a.js", source: "const o = { a: 1 };\nfunction g([o]) { f(o); }\n"},
+		{name: "loop variable", language: javascriptLanguage(t), file: "a.js", source: "const o = { a: 1 };\nfunction g(xs) { for (const o of xs) { f(o); } }\n"},
+		{name: "catch variable", language: javascriptLanguage(t), file: "a.js", source: "const o = { a: 1 };\nfunction g() { try {} catch (o) { f(o); } }\n"},
+		{name: "local with no object", language: javascriptLanguage(t), file: "a.js", source: "const o = { a: 1 };\nfunction g() { const o = make(); f(o); }\n"},
+		{name: "typescript typed parameter", language: typescriptLanguage(t), file: "a.ts", source: "const o = { a: 1 };\nfunction g(o: Options) { f(o); }\n"},
+		{name: "python local with no dictionary", language: pythonLanguage(t), file: "a.py", source: "headers = {'alg': 'none'}\ndef g():\n    headers = build()\n    f(headers)\n"},
+		{name: "python loop variable", language: pythonLanguage(t), file: "a.py", source: "headers = {'alg': 'none'}\ndef g(xs):\n    for headers in xs:\n        f(headers)\n"},
+		{name: "python lambda parameter", language: pythonLanguage(t), file: "a.py", source: "headers = {'alg': 'none'}\ng = lambda headers: f(headers)\n"},
+		{name: "python with name", language: pythonLanguage(t), file: "a.py", source: "headers = {'alg': 'none'}\ndef g():\n    with open() as headers:\n        f(headers)\n"},
+		{name: "python class attribute in a method", language: pythonLanguage(t), file: "a.py", source: "class C:\n    headers = {'alg': 'none'}\n    def m(self):\n        f(headers)\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cg := buildAndClose(t, tc.language, tc.file, tc.source)
+			assert.Nil(t, argumentsOf(t, cg, "f")[0].Properties)
+		})
+	}
+}
+
+func TestObjectOfAnOuterScopeKeepsItsProperties(t *testing.T) {
+	cases := []struct {
+		name     string
+		language core.Language
+		file     string
+		source   string
+	}{
+		{name: "after a callback with a parameter of the name", language: javascriptLanguage(t), file: "a.js", source: "const o = { a: 1 };\nxs.forEach(o => g(o));\nf(o);\n"},
+		{name: "in a callback", language: javascriptLanguage(t), file: "a.js", source: "const o = { a: 1 };\nit('a', () => { f(o); });\n"},
+		{name: "python module dictionary in a function", language: pythonLanguage(t), file: "a.py", source: "o = {'a': 1}\ndef g():\n    f(o)\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cg := buildAndClose(t, tc.language, tc.file, tc.source)
+			want := []CallArgument{property("a", literalValue("1"))}
+			assert.Equal(t, want, argumentsOf(t, cg, "f")[0].Properties)
+		})
+	}
 }

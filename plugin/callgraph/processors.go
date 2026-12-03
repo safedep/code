@@ -1,6 +1,7 @@
 package callgraph
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/safedep/code/pkg/ts"
@@ -24,6 +25,46 @@ type processorMetadata struct {
 	insideClass     bool
 	insideFunction  bool
 	processingDepth int
+
+	// scope is the overlay scope of the node: the file, a function or a
+	// class. Each function, named or not, has a scope of its own, so two
+	// callbacks in one namespace do not share their local names. Only the
+	// overlay uses it, so the edges do not change. functionParent is the
+	// scope that a function in a class body chains to: a method does not
+	// see the names of its class body.
+	scope          string
+	functionParent string
+}
+
+// scopeOf returns the overlay scope of the metadata.
+func (cg *CallGraph) scopeOf(metadata processorMetadata) string {
+	if metadata.scope == "" {
+		return cg.FileName
+	}
+	return metadata.scope
+}
+
+// enterFunction returns the metadata of the body of a function: a new
+// overlay scope, with the parameters declared in it.
+func (cg *CallGraph) enterFunction(function *sitter.Node, treeData []byte, currentNamespace string, metadata processorMetadata) processorMetadata {
+	parent := metadata.functionParent
+	if parent == "" {
+		parent = cg.scopeOf(metadata)
+	}
+	metadata.scope = parent + namespaceSeparator + "#" + strconv.FormatUint(uint64(function.StartByte()), 10)
+	metadata.functionParent = ""
+	cg.declareParameters(function, treeData, currentNamespace, metadata.scope)
+	return metadata
+}
+
+// enterClass returns the metadata of the body of a class: a new overlay
+// scope that the methods of the class do not chain to.
+func (cg *CallGraph) enterClass(class *sitter.Node, metadata processorMetadata) processorMetadata {
+	if metadata.functionParent == "" {
+		metadata.functionParent = cg.scopeOf(metadata)
+	}
+	metadata.scope = cg.scopeOf(metadata) + namespaceSeparator + "%" + strconv.FormatUint(uint64(class.StartByte()), 10)
+	return metadata
 }
 
 type processorResult struct {
@@ -86,6 +127,11 @@ func (p *languageProfile) processorOf(node *sitter.Node) nodeProcessor {
 		return skipResultsProcessor
 	case p.ignored[nodeType], !node.IsNamed():
 		return skippedProcessor
+	case p.functionLiterals[nodeType]:
+		return functionLiteralProcessor
+	}
+	if _, ok := p.declarations[nodeType]; ok {
+		return declarationProcessor
 	}
 	switch nodeType {
 	case "identifier":
@@ -133,6 +179,28 @@ func processChildrenWith(node *sitter.Node, treeData []byte, currentNamespace st
 	}
 
 	return childrenResults
+}
+
+// functionLiteralProcessor processes a function with no processor of its
+// own, as emptyProcessor does, in an overlay scope of its own.
+func functionLiteralProcessor(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
+	if node == nil {
+		return newProcessorResult()
+	}
+	return emptyProcessor(node, treeData, currentNamespace, callGraph, callGraph.enterFunction(node, treeData, currentNamespace, metadata))
+}
+
+// declarationProcessor declares the names that a loop, a catch or a with
+// statement binds, and then processes the node as emptyProcessor does.
+func declarationProcessor(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
+	if node == nil {
+		return newProcessorResult()
+	}
+	scope := callGraph.scopeOf(metadata)
+	for _, name := range declaredNames(callGraph.profile.declarations[node.Type()].of(node)) {
+		callGraph.declareLocal(name, treeData, currentNamespace, scope)
+	}
+	return emptyProcessor(node, treeData, currentNamespace, callGraph, metadata)
 }
 
 // skipResultsProcessor processes the children and gives no result to the
@@ -235,7 +303,7 @@ func defineClass(classDefNode *sitter.Node, treeData []byte, classNamespace stri
 	}
 
 	metadata.insideClass = true
-	processChildren(classBody, treeData, classNamespace, callGraph, metadata)
+	processChildren(classBody, treeData, classNamespace, callGraph, callGraph.enterClass(classDefNode, metadata))
 }
 
 // functionDefinitionProcessor processes a function or a method in its own
@@ -313,7 +381,7 @@ func assignmentProcessor(node *sitter.Node, treeData []byte, currentNamespace st
 	}
 
 	result := processNode(rightNode, treeData, currentNamespace, callGraph, metadata)
-	callGraph.recordProperties(leftNode, rightNode, result, treeData, currentNamespace)
+	callGraph.recordProperties(leftNode, rightNode, result, treeData, currentNamespace, callGraph.scopeOf(metadata), callGraph.profile.assignmentDeclares)
 	for _, assigneeNode := range assigneeNodes {
 		for _, immediateAssignment := range result.ImmediateAssignments {
 			callGraph.assignmentGraph.addAssignment(assigneeNode.Namespace, nil, immediateAssignment.Namespace, nil)
@@ -384,9 +452,10 @@ func resolveCallArguments(argumentsListNode *sitter.Node, treeData []byte, curre
 		name, valueNode := callGraph.profile.argument(childNode, treeData)
 		childProcessorResult := processNode(valueNode, treeData, currentNamespace, callGraph, metadata)
 
-		argument := callGraph.assignmentGraph.argumentOf(callGraph.valuesOf(valueNode, childProcessorResult, treeData, currentNamespace))
+		scope := callGraph.scopeOf(metadata)
+		argument := callGraph.assignmentGraph.argumentOf(callGraph.valuesOf(valueNode, childProcessorResult, treeData, currentNamespace, scope))
 		argument.Name = name
-		argument.Properties = callGraph.propertiesOf(valueNode, childProcessorResult, treeData, currentNamespace)
+		argument.Properties = callGraph.propertiesOf(valueNode, childProcessorResult, treeData, scope)
 		result = append(result, argument)
 	}
 
@@ -397,9 +466,9 @@ func resolveCallArguments(argumentsListNode *sitter.Node, treeData []byte, curre
 // its processor. A local name that the overlay holds gives the values of
 // the overlay. The operands of an expression are its values, as 5 and
 // time//Second for 5 * time.Second, or 1 and 10 for 1 << (10 * (iota + 1)).
-func (cg *CallGraph) valuesOf(expression *sitter.Node, result processorResult, treeData []byte, currentNamespace string) []*assignmentNode {
+func (cg *CallGraph) valuesOf(expression *sitter.Node, result processorResult, treeData []byte, currentNamespace, scope string) []*assignmentNode {
 	expression = cg.unwrap(expression)
-	if values, ok := cg.localValues(expression, treeData, currentNamespace); ok {
+	if values, ok := cg.localValues(expression, treeData, currentNamespace, scope); ok {
 		return values
 	}
 	values := []*assignmentNode{}
@@ -417,17 +486,11 @@ func searchSymbolInScopeChain(symbol string, currentNamespace string, callGraph 
 }
 
 // lookup finds symbol in the scope chain of currentNamespace.
+// It looks in the current namespace and then in each parent namespace, as
+// a//b//c//x, then a//b//x, a//x and x.
 func (ag *assignmentGraph) lookup(symbol string, currentNamespace string) (*assignmentNode, bool) {
-	return lookupScope(ag.Assignments, symbol, currentNamespace)
-}
-
-// lookupScope finds symbol in the scope chain of currentNamespace in a map
-// keyed by namespace: in the current namespace and then in each parent
-// namespace, as a//b//c//x, then a//b//x, a//x and x.
-func lookupScope[T any](keys map[string]T, symbol string, currentNamespace string) (T, bool) {
 	if symbol == "" {
-		var none T
-		return none, false
+		return nil, false
 	}
 
 	// scopes holds the end of each scope of the chain, from the outermost:
@@ -449,12 +512,12 @@ func lookupScope[T any](keys map[string]T, symbol string, currentNamespace strin
 	var keyArray [256]byte
 	for i := len(scopes) - 1; i >= 0; i-- {
 		key := append(append(append(keyArray[:0], currentNamespace[:scopes[i]]...), namespaceSeparator...), symbol...)
-		if value, exists := keys[string(key)]; exists {
-			return value, true
+		if node, exists := ag.Assignments[string(key)]; exists {
+			return node, true
 		}
 	}
-	value, exists := keys[symbol]
-	return value, exists
+	node, exists := ag.Assignments[symbol]
+	return node, exists
 }
 
 // variableDeclaratorProcessor assigns the values of the initializer to the
@@ -474,7 +537,7 @@ func variableDeclaratorProcessor(declaratorNode *sitter.Node, treeData []byte, c
 	declaredVariableNode := declaratorNode.ChildByFieldName("name")
 	if declaredVariableNode != nil {
 		declaredVariableNamespace := currentNamespace + namespaceSeparator + declaredVariableNode.Content(treeData)
-		callGraph.recordProperties(declaredVariableNode, declaredValueNode, accumulatedResult, treeData, currentNamespace)
+		callGraph.recordProperties(declaredVariableNode, declaredValueNode, accumulatedResult, treeData, currentNamespace, callGraph.scopeOf(metadata), true)
 
 		for _, immediateAssignment := range accumulatedResult.ImmediateAssignments {
 			callGraph.assignmentGraph.addAssignment(
@@ -518,9 +581,7 @@ func processFunctionBody(function *sitter.Node, treeData []byte, namespace strin
 		return newProcessorResult()
 	}
 
-	if declare := callGraph.profile.declareParameters; declare != nil {
-		declare(function, treeData, namespace, callGraph)
-	}
+	metadata = callGraph.enterFunction(function, treeData, namespace, metadata)
 	metadata.insideFunction = true
 	metadata.insideClass = false
 	return processNode(body, treeData, namespace, callGraph, metadata)
@@ -574,14 +635,14 @@ func objectLiteralProcessor(node *sitter.Node, treeData []byte, currentNamespace
 				return partResult
 			})
 			if name, ok := callGraph.profile.propertyName(shape, shape.key.of(member), treeData); ok && value != nil {
-				add(callGraph.property(name, value, valueResult, treeData, currentNamespace))
+				add(callGraph.property(name, value, valueResult, treeData, currentNamespace, callGraph.scopeOf(metadata)))
 			}
 			return memberResult
 		case shape.shorthand:
-			add(callGraph.shorthandProperty(member, treeData, currentNamespace))
+			add(callGraph.shorthandProperty(member, treeData, currentNamespace, callGraph.scopeOf(metadata)))
 		case shape.spread:
 			if spread := callGraph.unwrap(member.NamedChild(0)); spread != nil && spread.Type() == "identifier" {
-				add(callGraph.locals.propertiesOf(spread.Content(treeData), currentNamespace)...)
+				add(callGraph.locals.propertiesOf(spread.Content(treeData), callGraph.scopeOf(metadata))...)
 			}
 		}
 		return processNode(member, treeData, currentNamespace, callGraph, metadata)
@@ -593,49 +654,65 @@ func objectLiteralProcessor(node *sitter.Node, treeData []byte, currentNamespace
 
 // property makes the property of a key and its value. A value that is an
 // object gives its properties, one level less deep.
-func (cg *CallGraph) property(name string, value *sitter.Node, result processorResult, treeData []byte, currentNamespace string) CallArgument {
-	property := cg.assignmentGraph.argumentOf(cg.valuesOf(value, result, treeData, currentNamespace))
+func (cg *CallGraph) property(name string, value *sitter.Node, result processorResult, treeData []byte, currentNamespace, scope string) CallArgument {
+	property := cg.assignmentGraph.argumentOf(cg.valuesOf(value, result, treeData, currentNamespace, scope))
 	property.Name = name
-	property.Properties = withinDepth(cg.propertiesOf(value, result, treeData, currentNamespace), maxPropertyDepth-1)
+	property.Properties = withinDepth(cg.propertiesOf(value, result, treeData, scope), maxPropertyDepth-1)
 	return property
 }
 
 // shorthandProperty makes the property of a shorthand, as modulusLength in
 // { modulusLength }, from the binding of the name. A name with no binding
 // gives a property with no value, and adds no node.
-func (cg *CallGraph) shorthandProperty(shorthand *sitter.Node, treeData []byte, currentNamespace string) CallArgument {
+func (cg *CallGraph) shorthandProperty(shorthand *sitter.Node, treeData []byte, currentNamespace, scope string) CallArgument {
 	name := shorthand.Content(treeData)
 	property := CallArgument{Name: name, Values: []ArgumentValue{}}
 	if binding, ok := searchSymbolInScopeChain(name, currentNamespace, cg); ok {
 		property.Values = cg.assignmentGraph.argumentOf(cg.assignmentGraph.resolve(binding.Namespace)).Values
 	}
-	property.Properties = withinDepth(cg.locals.propertiesOf(name, currentNamespace), maxPropertyDepth-1)
+	property.Properties = withinDepth(cg.locals.propertiesOf(name, scope), maxPropertyDepth-1)
 	return property
 }
 
 // propertiesOf returns the properties of an expression and the result of
 // its processor: the properties of an object literal, or the properties
 // that a local name holds.
-func (cg *CallGraph) propertiesOf(expression *sitter.Node, result processorResult, treeData []byte, currentNamespace string) []CallArgument {
+func (cg *CallGraph) propertiesOf(expression *sitter.Node, result processorResult, treeData []byte, scope string) []CallArgument {
 	if result.Properties != nil {
 		return result.Properties
 	}
 	if expression = cg.unwrap(expression); expression != nil && expression.Type() == "identifier" {
-		return cg.locals.propertiesOf(expression.Content(treeData), currentNamespace)
+		return cg.locals.propertiesOf(expression.Content(treeData), scope)
 	}
 	return nil
 }
 
 // recordProperties records the properties of the value of a declaration
 // or an assignment under the name, so that an argument that is the name
-// reads them. A name that is no identifier records nothing.
-func (cg *CallGraph) recordProperties(name, value *sitter.Node, result processorResult, treeData []byte, currentNamespace string) {
-	if name == nil || name.Type() != "identifier" {
+// reads them. Each other name of the left side, as in a destructuring or
+// a tuple, is declared, so that it hides an object of an outer scope. A
+// declaration writes the key of its scope. An assignment that does not
+// declare writes the key of the name that the scope chain holds.
+func (cg *CallGraph) recordProperties(left, value *sitter.Node, result processorResult, treeData []byte, currentNamespace, scope string, declares bool) {
+	if left == nil || !cg.profile.overlayScopes {
 		return
 	}
-	if properties := cg.propertiesOf(value, result, treeData, currentNamespace); properties != nil {
-		cg.overlay().record(currentNamespace+namespaceSeparator+name.Content(treeData), name, properties)
+	properties := cg.propertiesOf(value, result, treeData, scope)
+	if left.Type() != "identifier" || properties == nil {
+		if declares {
+			for _, name := range declaredNames(left) {
+				cg.declareLocal(name, treeData, currentNamespace, scope)
+			}
+		}
+		return
 	}
+	key := scope + namespaceSeparator + left.Content(treeData)
+	if !declares {
+		if existing, ok := cg.locals.local(left.Content(treeData), scope); ok {
+			key = existing.Namespace
+		}
+	}
+	cg.overlay().record(key, left, properties)
 }
 
 // withinDepth returns the properties with at most levels of nesting. It

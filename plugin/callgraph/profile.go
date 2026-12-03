@@ -110,9 +110,20 @@ type languageProfile struct {
 	// whose members are properties of an argument.
 	objects map[string]objectShape
 
-	// declareParameters runs before the body of a function, with the
-	// namespace of the body. It can be nil.
-	declareParameters func(function *sitter.Node, treeData []byte, namespace string, callGraph *CallGraph)
+	// overlayScopes marks a language that keeps its local names in the
+	// overlay, for local values or for objects. localValues marks a
+	// language whose overlay gives the values of local names, and whose
+	// local names can hide an import. assignmentDeclares marks a language
+	// where an assignment declares its name in the current scope, as
+	// Python.
+	overlayScopes      bool
+	localValues        bool
+	assignmentDeclares bool
+
+	// declarations are the node types that declare names before their
+	// children run, as a for loop or a catch clause, and the child that
+	// holds the names.
+	declarations map[string]childRef
 
 	// bindFileValues binds the names that the top level of a file sets,
 	// before the walk, so that a use before the declaration reads them. It

@@ -138,36 +138,39 @@ func (o *valueOverlay) local(name, currentNamespace string) (*assignmentNode, bo
 // the overlay: the values of the overlay, or no value for a name with no
 // value that hides an import. It reports false for any other expression,
 // which keeps the values of the assignment graph.
-func (cg *CallGraph) localValues(expression *sitter.Node, treeData []byte, currentNamespace string) ([]*assignmentNode, bool) {
+func (cg *CallGraph) localValues(expression *sitter.Node, treeData []byte, currentNamespace, scope string) ([]*assignmentNode, bool) {
 	o := cg.locals
-	if o == nil || expression == nil || expression.Type() != "identifier" {
+	if o == nil || !cg.profile.localValues || expression == nil || expression.Type() != "identifier" {
 		return nil, false
 	}
 	name := expression.Content(treeData)
-	if cg.hidesImport(name, currentNamespace) {
-		if node, ok := o.local(name, currentNamespace); ok && len(node.AssignedTo) > 0 && !o.saturated[node.Namespace] {
+	node, ok := o.local(name, scope)
+	hasValues := ok && len(node.AssignedTo) > 0 && !o.saturated[node.Namespace]
+	switch {
+	case cg.hidesImport(name, currentNamespace, scope):
+		if hasValues {
 			return o.graph.resolve(node.Namespace), true
 		}
 		return []*assignmentNode{}, true
+	case hasValues:
+		return o.graph.resolve(node.Namespace), true
 	}
-	node, ok := o.local(name, currentNamespace)
-	if !ok || len(node.AssignedTo) == 0 || o.saturated[node.Namespace] {
-		return nil, false
-	}
-	return o.graph.resolve(node.Namespace), true
+	return nil, false
 }
 
 // hidesImport reports that name may be a local name that hides an import
 // of the same name, as rand in func f(rand io.Reader) when the file
 // imports crypto/rand: the overlay binds it in the scope chain, or the
-// overlay is full and cannot tell.
-func (cg *CallGraph) hidesImport(name, currentNamespace string) bool {
+// overlay is full and cannot tell. It holds for a language whose overlay
+// gives values only, because an import of JavaScript or Python is a
+// declaration of its own.
+func (cg *CallGraph) hidesImport(name, currentNamespace, scope string) bool {
 	o := cg.locals
-	if o == nil {
+	if o == nil || !cg.profile.localValues {
 		return false
 	}
 	if !o.namesFull {
-		if _, local := o.graph.lookup(name, currentNamespace); !local {
+		if _, local := o.graph.lookup(name, scope); !local {
 			return false
 		}
 	}
@@ -185,9 +188,10 @@ func (cg *CallGraph) importName(name, currentNamespace string) bool {
 // has the values of both, as a name with two writes has. An object with a
 // property past maxLocalValues gives no property.
 func (o *valueOverlay) record(key string, nameNode *sitter.Node, properties []CallArgument) {
-	if o.saturated[key] || !o.roomForObject(key, nameNode) {
+	if o.saturated[key] || !o.roomForObject(key, nameNode) || !o.roomForNames(key, nameNode, key) {
 		return
 	}
+	o.graph.addNode(key, nameNode)
 	if existing, exists := o.objects[key]; exists {
 		merged, saturated := mergeProperties(existing, properties)
 		if saturated {
@@ -238,14 +242,6 @@ func mergeValues(a, b []ArgumentValue) []ArgumentValue {
 	return merged
 }
 
-// hide records that key holds no object, so that it hides an object of an
-// outer scope.
-func (o *valueOverlay) hide(key string, nameNode *sitter.Node) {
-	if o.roomForObject(key, nameNode) {
-		o.objects[key] = nil
-	}
-}
-
 // roomForObject reports that the overlay can hold the object of key. Past
 // maxOverlayObjects it marks the objects full.
 func (o *valueOverlay) roomForObject(key string, nameNode *sitter.Node) bool {
@@ -263,67 +259,84 @@ func (o *valueOverlay) roomForObject(key string, nameNode *sitter.Node) bool {
 	return true
 }
 
-// propertiesOf returns the properties of the object that a local name
-// holds, through the scope chain.
-func (o *valueOverlay) propertiesOf(name, currentNamespace string) []CallArgument {
+// propertiesOf returns the properties of the object that the nearest local
+// name of the scope chain holds. A declared name that holds no object, as a
+// parameter, hides an object of an outer scope.
+func (o *valueOverlay) propertiesOf(name, scope string) []CallArgument {
 	if o == nil || o.objectsFull {
 		return nil
 	}
-	properties, _ := lookupScope(o.objects, name, currentNamespace)
-	return properties
+	node, ok := o.local(name, scope)
+	if !ok {
+		return nil
+	}
+	return o.objects[node.Namespace]
 }
 
-// hideOuterObjects records no object for each parameter of a function that
-// has the name of an object of an outer scope, so that an argument that is
-// the parameter does not read the outer object. The assignment graph does
-// not model the parameters of JavaScript and Python. A destructured
-// parameter is a known uncovered case, and a function with no name runs in
-// the namespace that holds it, so its parameter hides the object there.
-func hideOuterObjects(function *sitter.Node, treeData []byte, namespace string, callGraph *CallGraph) {
-	o := callGraph.locals
-	if o == nil || len(o.objects) == 0 {
+// declareParameters declares the receiver, the parameters and the named
+// results of a function in the scope of its body.
+func (cg *CallGraph) declareParameters(function *sitter.Node, treeData []byte, currentNamespace, scope string) {
+	if !cg.profile.overlayScopes {
 		return
 	}
-	for _, field := range []string{"parameters", "parameter"} {
-		list := function.ChildByFieldName(field)
-		if list == nil {
-			continue
-		}
-		parameters := []*sitter.Node{list}
-		if list.Type() != "identifier" {
-			parameters = ts.NamedChildren(list)
-		}
-		for _, parameter := range parameters {
-			name := parameterName(parameter)
-			if name == nil {
-				continue
-			}
-			text := name.Content(treeData)
-			if _, outer := lookupScope(o.objects, text, namespace); outer {
-				o.hide(namespace+namespaceSeparator+text, name)
-			}
+	for _, field := range []string{"receiver", "parameters", "parameter", "result"} {
+		for _, name := range declaredNames(function.ChildByFieldName(field)) {
+			cg.declareLocal(name, treeData, currentNamespace, scope)
 		}
 	}
 }
 
-// parameterName returns the name of a parameter, through a type, a default
-// value or a rest mark, as x in x: int, x = 1 or ...x.
-func parameterName(parameter *sitter.Node) *sitter.Node {
-	for depth := 0; parameter != nil && depth < 3; depth++ {
-		if parameter.Type() == "identifier" {
-			return parameter
-		}
-		next := parameter.ChildByFieldName("pattern")
-		if next == nil {
-			next = parameter.ChildByFieldName("left")
-		}
-		if next == nil {
-			next = parameter.ChildByFieldName("name")
-		}
-		if next == nil && parameter.NamedChildCount() > 0 {
-			next = parameter.NamedChild(0)
-		}
-		parameter = next
+// declareLocal declares a local name with no value in scope, when an outer
+// scope or an import of the same name can give a wrong value through it.
+// Any other local name takes no room in the overlay: the scope chain finds
+// nothing for it either way.
+func (cg *CallGraph) declareLocal(name *sitter.Node, treeData []byte, currentNamespace, scope string) {
+	text := name.Content(treeData)
+	if _, outer := cg.locals.local(text, scope); outer || cg.profile.localValues && cg.importName(text, currentNamespace) {
+		cg.overlay().declare(scope+namespaceSeparator+text, name)
 	}
-	return nil
+}
+
+// maxPatternDepth bounds the walk of a pattern of names.
+const maxPatternDepth = 8
+
+// declaredNames returns the names that a parameter list, a parameter or a
+// pattern declares, in Go, JavaScript, TypeScript and Python: through a
+// type, a default value, a rest mark and a destructuring, as o in o: T,
+// o = {}, ...o, { o } or [o]. A default value and a type declare nothing.
+func declaredNames(node *sitter.Node) []*sitter.Node {
+	var names []*sitter.Node
+	var walk func(node *sitter.Node, depth int)
+	walk = func(node *sitter.Node, depth int) {
+		if node == nil || depth > maxPatternDepth {
+			return
+		}
+		switch node.Type() {
+		case "identifier", "shorthand_property_identifier_pattern":
+			names = append(names, node)
+		case "parameter_declaration", "variadic_parameter_declaration":
+			for i := range int(node.ChildCount()) {
+				if node.FieldNameForChild(i) == "name" {
+					walk(node.Child(i), depth+1)
+				}
+			}
+		case "required_parameter", "optional_parameter":
+			walk(node.ChildByFieldName("pattern"), depth+1)
+		case "assignment_pattern", "object_assignment_pattern":
+			walk(node.ChildByFieldName("left"), depth+1)
+		case "pair_pattern":
+			walk(node.ChildByFieldName("value"), depth+1)
+		case "default_parameter", "typed_default_parameter":
+			walk(node.ChildByFieldName("name"), depth+1)
+		case "typed_parameter", "rest_pattern", "list_splat_pattern", "dictionary_splat_pattern":
+			walk(node.NamedChild(0), depth+1)
+		case "parameter_list", "formal_parameters", "parameters", "lambda_parameters", "object_pattern", "array_pattern",
+			"tuple_pattern", "list_pattern", "pattern_list", "as_pattern_target", "tuple", "list":
+			for _, child := range ts.NamedChildren(node) {
+				walk(child, depth+1)
+			}
+		}
+	}
+	walk(node, 0)
+	return names
 }

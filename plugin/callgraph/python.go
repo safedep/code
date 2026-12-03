@@ -30,8 +30,15 @@ var pythonProfile = languageProfile{
 	literals: map[string]bool{
 		"false": true, "float": true, "integer": true, "none": true, "string": true, "true": true,
 	},
-	collections:       map[string]bool{"list": true, "set": true, "tuple": true},
-	declareParameters: hideOuterObjects,
+	collections:        map[string]bool{"list": true, "set": true, "tuple": true},
+	overlayScopes:      true,
+	assignmentDeclares: true,
+	declarations: map[string]childRef{
+		"for_statement":    named("left"),
+		"for_in_clause":    named("left"),
+		"as_pattern":       named("alias"),
+		"named_expression": named("name"),
+	},
 	objects: map[string]objectShape{
 		"dictionary": {pair: "pair", key: named("key"), value: named("value"), keys: map[string]bool{"integer": true}, spread: "dictionary_splat"},
 	},
