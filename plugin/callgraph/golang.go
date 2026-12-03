@@ -6,6 +6,7 @@ import (
 
 	"github.com/safedep/code/core"
 	"github.com/safedep/code/langcode"
+	"github.com/safedep/code/pkg/ts"
 	"github.com/safedep/dry/log"
 	sitter "github.com/smacker/go-tree-sitter"
 )
@@ -17,16 +18,20 @@ var goProfile = languageProfile{
 	rootCallsFunctions: true,
 	builtins:           langcode.Builtins(langcode.Go),
 	processors: map[string]nodeProcessor{
+		"assignment_statement":       goBindingProcessor,
 		"call_expression":            goCallExpressionProcessor,
 		"composite_literal":          skipResultsProcessor,
+		"const_spec":                 goBindingProcessor,
 		"func_literal":               skipResultsProcessor,
 		"function_declaration":       functionDefinitionProcessor,
 		"method_declaration":         goMethodDeclarationProcessor,
 		"selector_expression":        goSelectorProcessor,
+		"short_var_declaration":      goBindingProcessor,
 		"slice_expression":           skipResultsProcessor,
 		"type_arguments":             skippedProcessor,
 		"type_conversion_expression": goTypeConversionProcessor,
 		"type_identifier":            skippedProcessor,
+		"var_spec":                   goBindingProcessor,
 	},
 	literals: map[string]bool{
 		"false":                      true,
@@ -50,6 +55,166 @@ var goProfile = languageProfile{
 	argumentList:     "argument_list",
 	functionLiterals: map[string]bool{"func_literal": true},
 	valueRoots:       map[string]bool{"call_expression": true, "composite_literal": true, "unary_expression": true, "type_assertion_expression": true},
+	bindFileValues:   goBindFileValues,
+}
+
+// goBinding is a declaration or an assignment of local names, as
+// bits := 2048, var b = 4096, const c = 512 or a = b.
+type goBinding struct {
+	names  []*sitter.Node
+	values *sitter.Node
+	// declares marks a binding that declares its names in the current
+	// namespace. An assignment with = writes the names that the scope
+	// chain already holds.
+	declares bool
+}
+
+// goBindingOf returns the parts of a binding. An assignment with an
+// operator other than =, as x += 1, binds nothing.
+func goBindingOf(node *sitter.Node) (goBinding, bool) {
+	switch node.Type() {
+	case "short_var_declaration":
+		return goBinding{names: ts.NamedChildren(node.ChildByFieldName("left")), values: node.ChildByFieldName("right"), declares: true}, true
+	case "assignment_statement":
+		if !hasToken(node, "=") {
+			return goBinding{}, false
+		}
+		return goBinding{names: ts.NamedChildren(node.ChildByFieldName("left")), values: node.ChildByFieldName("right")}, true
+	case "var_spec", "const_spec":
+		binding := goBinding{values: node.ChildByFieldName("value"), declares: true}
+		for i := range int(node.ChildCount()) {
+			if node.FieldNameForChild(i) == "name" {
+				binding.names = append(binding.names, node.Child(i))
+			}
+		}
+		return binding, true
+	}
+	return goBinding{}, false
+}
+
+// key returns the overlay key of a name of the binding. It reports false
+// for a name that binds nothing, as _ or a field.
+func (b goBinding) key(name *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph) (string, bool) {
+	if name.Type() != "identifier" || name.Content(treeData) == "_" {
+		return "", false
+	}
+	text := name.Content(treeData)
+	if !b.declares {
+		if existing, ok := callGraph.locals.lookup(text, currentNamespace); ok {
+			return existing.Namespace, true
+		}
+	}
+	return currentNamespace + namespaceSeparator + text, true
+}
+
+// goBindingProcessor binds the names of a declaration or an assignment to
+// the values of the same position in the overlay, as bits to 2048 in
+// bits := 2048. A binding with more names than values, as a, b := f(),
+// declares its names with no value. It processes the children as
+// processChildren does and gives the same result, so the main assignment
+// graph and the edges do not change.
+func goBindingProcessor(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
+	if node == nil {
+		return newProcessorResult()
+	}
+	binding, ok := goBindingOf(node)
+	if !ok {
+		return processChildren(node, treeData, currentNamespace, callGraph, metadata)
+	}
+
+	var values [][]*assignmentNode
+	collect := func(element *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
+		result := processNode(element, treeData, currentNamespace, callGraph, metadata)
+		if element.IsNamed() && !callGraph.profile.ignored[element.Type()] {
+			values = append(values, callGraph.valuesOf(element, result, treeData, currentNamespace))
+		}
+		return result
+	}
+	result := processChildrenWith(node, treeData, currentNamespace, callGraph, metadata, func(child *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
+		if binding.values == nil || !child.Equal(binding.values) {
+			return processNode(child, treeData, currentNamespace, callGraph, metadata)
+		}
+		return processChildrenWith(child, treeData, currentNamespace, callGraph, metadata, collect)
+	})
+
+	for i, name := range binding.names {
+		key, ok := binding.key(name, treeData, currentNamespace, callGraph)
+		if !ok {
+			continue
+		}
+		overlay := callGraph.overlay()
+		if len(values) != len(binding.names) {
+			if binding.declares {
+				overlay.declare(key, name)
+			}
+			continue
+		}
+		for _, value := range values[i] {
+			overlay.bind(key, name, value)
+		}
+	}
+	return result
+}
+
+// goBindFileValues binds the top-level constants and variables whose value
+// is a literal or a name of an import, as keyBits in const keyBits = 2048.
+// A function that uses a name before its declaration then reads it. The
+// walk binds the same values again, with no effect.
+func goBindFileValues(root *sitter.Node, treeData []byte, callGraph *CallGraph) {
+	for _, declaration := range ts.NamedChildren(root) {
+		switch declaration.Type() {
+		case "const_declaration", "var_declaration":
+			goBindFileSpecs(declaration, treeData, callGraph)
+		}
+	}
+}
+
+func goBindFileSpecs(declaration *sitter.Node, treeData []byte, callGraph *CallGraph) {
+	for _, spec := range ts.NamedChildren(declaration) {
+		if spec.Type() == "var_spec_list" {
+			goBindFileSpecs(spec, treeData, callGraph)
+			continue
+		}
+		binding, ok := goBindingOf(spec)
+		if !ok || binding.values == nil {
+			continue
+		}
+		values := ts.NamedChildren(binding.values)
+		if len(values) != len(binding.names) {
+			continue
+		}
+		for i, name := range binding.names {
+			key, ok := binding.key(name, treeData, callGraph.FileName, callGraph)
+			if !ok {
+				continue
+			}
+			for _, value := range goStaticValues(values[i], treeData, callGraph) {
+				callGraph.overlay().bind(key, name, value)
+			}
+		}
+	}
+}
+
+// goStaticValues returns the value of a literal, or of a name of an
+// import, with no processor run.
+func goStaticValues(expression *sitter.Node, treeData []byte, callGraph *CallGraph) []*assignmentNode {
+	expression = callGraph.unwrap(expression)
+	if callGraph.profile.literals[expression.Type()] {
+		return []*assignmentNode{newAssignmentGraphNode(expression.Content(treeData), expression)}
+	}
+	if expression.Type() != "selector_expression" {
+		return nil
+	}
+	root, names := goSelectorChain(expression, treeData, callGraph)
+	if root == nil || root.Type() != "identifier" {
+		return nil
+	}
+	namespaces, _ := goImportedNames(root, names, treeData, callGraph.FileName, callGraph)
+	values := make([]*assignmentNode, len(namespaces))
+	for i, namespace := range namespaces {
+		values[i] = newAssignmentGraphNode(namespace, nil)
+	}
+	return values
 }
 
 // goCallExpressionProcessor adds the edges of a Go call, as os//WriteFile for

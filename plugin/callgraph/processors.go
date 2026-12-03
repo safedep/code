@@ -92,6 +92,13 @@ func (p *languageProfile) processorOf(node *sitter.Node) nodeProcessor {
 }
 
 func processChildren(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
+	return processChildrenWith(node, treeData, currentNamespace, callGraph, metadata, processNode)
+}
+
+// processChildrenWith processes each child of node with process, under the
+// depth limit and the deadline of processChildren, and gives the results of
+// the children to the parent.
+func processChildrenWith(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata, process nodeProcessor) processorResult {
 	if node == nil || callGraph.ctxErr != nil {
 		return newProcessorResult()
 	}
@@ -110,7 +117,7 @@ func processChildren(node *sitter.Node, treeData []byte, currentNamespace string
 		if callGraph.stopped() {
 			break
 		}
-		result := processNode(node.Child(i), treeData, currentNamespace, callGraph, childMetadata)
+		result := process(node.Child(i), treeData, currentNamespace, callGraph, childMetadata)
 		childrenResults.addResults(result)
 	}
 
@@ -365,12 +372,7 @@ func resolveCallArguments(argumentsListNode *sitter.Node, treeData []byte, curre
 		name, valueNode := callGraph.profile.argument(childNode, treeData)
 		childProcessorResult := processNode(valueNode, treeData, currentNamespace, callGraph, metadata)
 
-		resolvedTerminalAssignmentNodes := []*assignmentNode{}
-		for _, assignmentNode := range childProcessorResult.ImmediateAssignments {
-			resolvedTerminalAssignmentNodes = append(resolvedTerminalAssignmentNodes, callGraph.assignmentGraph.terminals(assignmentNode)...)
-		}
-
-		argument := callGraph.assignmentGraph.argumentOf(resolvedTerminalAssignmentNodes)
+		argument := callGraph.assignmentGraph.argumentOf(callGraph.valuesOf(valueNode, childProcessorResult, treeData, currentNamespace))
 		argument.Name = name
 		result = append(result, argument)
 	}
@@ -378,11 +380,31 @@ func resolveCallArguments(argumentsListNode *sitter.Node, treeData []byte, curre
 	return result
 }
 
+// valuesOf returns the terminal values of an expression and the result of
+// its processor. A local name that the overlay binds gives the values of
+// the overlay.
+func (cg *CallGraph) valuesOf(expression *sitter.Node, result processorResult, treeData []byte, currentNamespace string) []*assignmentNode {
+	if values, ok := cg.locals.valuesOf(cg.unwrap(expression), treeData, currentNamespace); ok {
+		return values
+	}
+	values := []*assignmentNode{}
+	for _, node := range result.ImmediateAssignments {
+		values = append(values, cg.assignmentGraph.terminals(node)...)
+	}
+	return values
+}
+
 // searchSymbolInScopeChain finds symbol in the current namespace and then in
 // each parent namespace, as a//b//c//x, then a//b//x, a//x and x. It looks
 // in the assignment graph, because the assignment graph also holds the
 // imported names.
 func searchSymbolInScopeChain(symbol string, currentNamespace string, callGraph *CallGraph) (*assignmentNode, bool) {
+	return callGraph.assignmentGraph.lookup(symbol, currentNamespace)
+}
+
+// lookup finds symbol in the scope chain of currentNamespace, as
+// searchSymbolInScopeChain does.
+func (ag *assignmentGraph) lookup(symbol string, currentNamespace string) (*assignmentNode, bool) {
 	if symbol == "" {
 		return nil, false
 	}
@@ -392,7 +414,7 @@ func searchSymbolInScopeChain(symbol string, currentNamespace string, callGraph 
 		if i == 0 {
 			searchNamespace = symbol
 		}
-		searchedAssignmentNode, exists := callGraph.assignmentGraph.Assignments[searchNamespace]
+		searchedAssignmentNode, exists := ag.Assignments[searchNamespace]
 		if exists {
 			return searchedAssignmentNode, true
 		}

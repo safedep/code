@@ -140,8 +140,11 @@ type CallGraph struct {
 	// Imports are the imports of the file, in source order.
 	Imports []Import
 
-	profile           *languageProfile
-	assignmentGraph   assignmentGraph
+	profile         *languageProfile
+	assignmentGraph assignmentGraph
+	// locals is the overlay of the values of local names. It is nil until
+	// a processor binds a local name, and build drops it at the end.
+	locals            *valueOverlay
 	classConstructors map[string]bool
 	// results holds the values of the calls of a shaped language that are
 	// no instance of a type, so a call on one has an unknown receiver.

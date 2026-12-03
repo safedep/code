@@ -105,6 +105,11 @@ type languageProfile struct {
 	// callables map a function that calls a callable to the position of the
 	// argument that names it, as call_user_func of PHP.
 	callables map[string]int
+
+	// bindFileValues binds the names that the top level of a file sets,
+	// before the walk, so that a use before the declaration reads them. It
+	// can be nil.
+	bindFileValues func(root *sitter.Node, treeData []byte, callGraph *CallGraph)
 }
 
 // childPosition picks the named child that gives the value of a node.

@@ -2,6 +2,7 @@ package callgraph
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -444,4 +445,69 @@ func TestGoFuncLiteralArgumentHasNoValue(t *testing.T) {
 	require.Len(t, args, 2)
 	assert.Empty(t, args[1].Values)
 	assert.Equal(t, []string{"crypto//md5//New", "a.go//TestHash//use", "a.go//TestHash//t//Run"}, calleesOf(cg, "a.go//TestHash"))
+}
+
+func TestGoLocalNameGivesItsValue(t *testing.T) {
+	const imports = "\t\"crypto/ecdsa\"\n\t\"crypto/elliptic\"\n\t\"crypto/rand\"\n\t\"crypto/rsa\"\n"
+	value := func(namespace string) []ArgumentValue { return []ArgumentValue{{Namespace: namespace}} }
+	literal := func(text string) []ArgumentValue { return []ArgumentValue{literalValue(text)} }
+	cases := []struct {
+		name   string
+		body   string
+		callee string
+		index  int
+		want   []ArgumentValue
+	}{
+		{name: "short declaration", body: "func main() {\n\tbits := 1024\n\trsa.GenerateKey(rand.Reader, bits)\n}\n", callee: "rsa//GenerateKey", index: 1, want: literal("1024")},
+		{name: "var with a value", body: "func main() {\n\tvar b = 4096\n\trsa.GenerateKey(rand.Reader, b)\n}\n", callee: "rsa//GenerateKey", index: 1, want: literal("4096")},
+		{name: "var with a type", body: "func main() {\n\tvar b int = 512\n\trsa.GenerateKey(rand.Reader, b)\n}\n", callee: "rsa//GenerateKey", index: 1, want: literal("512")},
+		{name: "file constant", body: "const keyBits = 2048\n\nfunc main() {\n\trsa.GenerateKey(rand.Reader, keyBits)\n}\n", callee: "rsa//GenerateKey", index: 1, want: literal("2048")},
+		{name: "file variable", body: "var defaultBits = 3072\n\nfunc main() {\n\trsa.GenerateKey(rand.Reader, defaultBits)\n}\n", callee: "rsa//GenerateKey", index: 1, want: literal("3072")},
+		{name: "constant after its use", body: "func main() {\n\trsa.GenerateKey(rand.Reader, keyBits)\n}\n\nconst keyBits = 2048\n", callee: "rsa//GenerateKey", index: 1, want: literal("2048")},
+		{name: "constant of an import after its use", body: "func main() {\n\tecdsa.GenerateKey(curve, rand.Reader)\n}\n\nvar curve = elliptic.P521\n", callee: "ecdsa//GenerateKey", index: 0, want: value("crypto//elliptic//P521")},
+		{name: "constant group", body: "const (\n\tsmall = 1024\n\tlarge = 4096\n)\n\nfunc main() {\n\trsa.GenerateKey(rand.Reader, large)\n}\n", callee: "rsa//GenerateKey", index: 1, want: literal("4096")},
+		{name: "call of an import", body: "func main() {\n\tcurve := elliptic.P384()\n\tecdsa.GenerateKey(curve, rand.Reader)\n}\n", callee: "ecdsa//GenerateKey", index: 0, want: value("crypto//elliptic//P384")},
+		{name: "two names and two values", body: "func main() {\n\ta, b := 1, 2048\n\trsa.GenerateKey(rand.Reader, b)\n}\n", callee: "rsa//GenerateKey", index: 1, want: literal("2048")},
+		{name: "two names and one call", body: "func main() {\n\tk, err := rsa.GenerateKey(rand.Reader, 2048)\n\tecdsa.GenerateKey(k, err)\n}\n", callee: "ecdsa//GenerateKey", index: 0, want: value("a.go//main//k")},
+		{name: "name of a name", body: "func main() {\n\ta := 2048\n\tb := a\n\trsa.GenerateKey(rand.Reader, b)\n}\n", callee: "rsa//GenerateKey", index: 1, want: literal("2048")},
+		{name: "two writes", body: "func main() {\n\tbits := 1024\n\tbits = 4096\n\trsa.GenerateKey(rand.Reader, bits)\n}\n", callee: "rsa//GenerateKey", index: 1, want: []ArgumentValue{literalValue("1024"), literalValue("4096")}},
+		{name: "assignment with an operator", body: "func main() {\n\tbits := 1024\n\tbits += 1024\n\trsa.GenerateKey(rand.Reader, bits)\n}\n", callee: "rsa//GenerateKey", index: 1, want: literal("1024")},
+		{name: "parameter", body: "func gen(bits int) {\n\trsa.GenerateKey(rand.Reader, bits)\n}\n", callee: "rsa//GenerateKey", index: 1, want: value("a.go//gen//bits")},
+		{name: "cycle", body: "func main() {\n\tx := y\n\ty := x\n\trsa.GenerateKey(rand.Reader, x)\n}\n", callee: "rsa//GenerateKey", index: 1, want: value("a.go//main//y")},
+		{name: "method", body: "type G struct{}\n\nfunc (g G) gen() {\n\tbits := 2048\n\trsa.GenerateKey(rand.Reader, bits)\n}\n", callee: "rsa//GenerateKey", index: 1, want: literal("2048")},
+		{name: "name of another function", body: "func a() {\n\tbits := 1024\n\t_ = bits\n}\n\nfunc b(bits int) {\n\trsa.GenerateKey(rand.Reader, bits)\n}\n", callee: "rsa//GenerateKey", index: 1, want: value("a.go//b//bits")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cg := buildAndClose(t, goLanguage(t), "a.go", goFile(imports, tc.body))
+			args := argumentsOf(t, cg, tc.callee)
+			require.Greater(t, len(args), tc.index)
+			assert.Equal(t, tc.want, args[tc.index].Values)
+		})
+	}
+}
+
+func TestGoLocalNameChangesNoCallee(t *testing.T) {
+	source := goFile("\t\"net/http\"\n", "func main() {\n\tclient := http.DefaultClient\n\tclient.Do(nil)\n}\n")
+	cg := buildAndClose(t, goLanguage(t), "a.go", source)
+
+	assert.Equal(t, []string{"a.go//main//client//Do"}, calleesOf(cg, "a.go//main"))
+	assert.Nil(t, cg.locals, "the build drops the overlay")
+}
+
+func TestGoLocalValuesStopAtTheirLimit(t *testing.T) {
+	var source strings.Builder
+	source.WriteString("package main\n\nimport \"fmt\"\n\nfunc main() {\n")
+	for i := range 30000 {
+		fmt.Fprintf(&source, "\tx%d := %d\n", i, i)
+	}
+	source.WriteString("\tfmt.Println(x0, x29999)\n}\n")
+
+	cg := buildAndClose(t, goLanguage(t), "big.go", source.String())
+
+	assert.Equal(t, []TruncationKind{TruncationLocalValues}, truncationKinds(cg))
+	args := argumentsOf(t, cg, "fmt//Println")
+	require.Len(t, args, 2)
+	assert.Equal(t, []ArgumentValue{literalValue("0")}, args[0].Values)
+	assert.Equal(t, []ArgumentValue{{Namespace: "big.go//main//x29999"}}, args[1].Values, "a name past the limit keeps the value of today")
 }

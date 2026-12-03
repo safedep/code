@@ -500,7 +500,7 @@ var testcases = []callgraphTestcase{
 				{"testCallGraph.go//processFile", [][]string{{"\"test.txt\""}}},
 				{"os//Getenv", [][]string{{"\"HOME\""}}},
 				{"fmt//Sprintf", [][]string{{"\"formatted: %v\""}, {"123"}}},
-				{"fmt//Println", [][]string{{"testCallGraph.go//main//result"}}},
+				{"fmt//Println", [][]string{{"fmt//Sprintf"}}},
 			},
 			"testCallGraph.go//helper": {
 				{"fmt//Println", [][]string{{"\"helper called\""}}},
@@ -547,7 +547,7 @@ var testcases = []callgraphTestcase{
 			},
 			"testGoLibrary.go//ProcessData": {
 				{"strings//ToUpper", [][]string{{"testGoLibrary.go//ProcessData//data"}}},
-				{"fmt//Printf", [][]string{{"\"Processed: %s\\n\""}, {"testGoLibrary.go//ProcessData//result"}}},
+				{"fmt//Printf", [][]string{{"\"Processed: %s\\n\""}, {"strings//ToUpper"}}},
 			},
 			"testGoLibrary.go//ValidateInput": {
 				{"testGoLibrary.go//logError", [][]string{{"\"Empty input\""}}},

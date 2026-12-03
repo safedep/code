@@ -36,6 +36,10 @@ type assignmentGraph struct {
 
 	// literals are the node types of a literal value in the language.
 	literals map[string]bool
+
+	// limit is the node limit, and limitKind names its record.
+	limit     int
+	limitKind TruncationKind
 }
 
 func newAssignmentGraph(truncations *truncations, literals map[string]bool) *assignmentGraph {
@@ -43,6 +47,8 @@ func newAssignmentGraph(truncations *truncations, literals map[string]bool) *ass
 		Assignments: make(map[string]*assignmentNode),
 		truncations: truncations,
 		literals:    literals,
+		limit:       maxAssignmentGraphNodes,
+		limitKind:   TruncationAssignmentNodes,
 	}
 }
 
@@ -55,7 +61,7 @@ func (ag *assignmentGraph) argumentOf(nodes []*assignmentNode) CallArgument {
 }
 
 // addNode adds a node for identifier, or returns the node that exists. Past
-// maxAssignmentGraphNodes it adds no node and returns nil.
+// the node limit it adds no node and returns nil.
 func (ag *assignmentGraph) addNode(identifier string, treeNode *sitter.Node) *assignmentNode {
 	if node, exists := ag.Assignments[identifier]; exists {
 		if !node.known() {
@@ -64,8 +70,8 @@ func (ag *assignmentGraph) addNode(identifier string, treeNode *sitter.Node) *as
 		return node
 	}
 
-	if len(ag.Assignments) >= maxAssignmentGraphNodes {
-		ag.truncations.add(TruncationAssignmentNodes, identifier, treeNode)
+	if len(ag.Assignments) >= ag.limit {
+		ag.truncations.add(ag.limitKind, identifier, treeNode)
 		return nil
 	}
 

@@ -438,3 +438,17 @@ func allLanguages(t *testing.T) []core.Language {
 	}
 	return languages
 }
+
+func TestFileIndexSkipsTheLimitOfLocalValues(t *testing.T) {
+	var source strings.Builder
+	source.WriteString("package main\n\nfunc main() {\n")
+	for i := range 15000 {
+		_, err := fmt.Fprintf(&source, "\tx%d := %d\n", i, i)
+		require.NoError(t, err)
+	}
+	source.WriteString("}\n")
+
+	ix := indexSource(t, core.LanguageCodeGo, "big.go", source.String())
+
+	assert.Empty(t, ix.Truncated, "the values of local names change no edge")
+}

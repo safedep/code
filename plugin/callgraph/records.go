@@ -22,6 +22,9 @@ const (
 	TruncationPolymorphic     TruncationKind = "polymorphic"
 	TruncationDFSResults      TruncationKind = "dfs-results"
 	TruncationDeadline        TruncationKind = "deadline"
+	// TruncationLocalValues is the limit of the values of Go local names.
+	// Only argument values read them, so the edges stay whole.
+	TruncationLocalValues TruncationKind = "local-values"
 )
 
 // Truncation records the first place where the build of a file hit one kind
