@@ -676,6 +676,55 @@ func TestObjectArgumentHasProperties(t *testing.T) {
 			name: "empty object", language: javascriptLanguage(t), file: "a.js",
 			source: jsImports + "jwt.sign({}, 'k', { algorithm: 'HS256' });\n",
 			callee: "sign", index: 0,
+			want: []CallArgument{},
+		},
+		{
+			name: "last duplicate key wins", language: javascriptLanguage(t), file: "a.js",
+			source: jsImports + "crypto.createHash({ a: 1, b: 2, a: 3 });\n",
+			callee: "createHash", index: 0,
+			want: []CallArgument{property("a", literalValue("3")), property("b", literalValue("2"))},
+		},
+		{
+			name: "property after a spread replaces it", language: javascriptLanguage(t), file: "a.js",
+			source: jsImports + "const base = { x: 0, y: 1 };\ncrypto.createHash({ ...base, x: 1 });\n",
+			callee: "createHash", index: 0,
+			want: []CallArgument{property("x", literalValue("1")), property("y", literalValue("1"))},
+		},
+		{
+			name: "shorthand after a spread replaces it", language: javascriptLanguage(t), file: "a.js",
+			source: jsImports + "const a = { x: 1, y: 2 };\nconst x = 3;\ncrypto.createHash({ ...a, x });\n",
+			callee: "createHash", index: 0,
+			want: []CallArgument{property("x", literalValue("3")), property("y", literalValue("2"))},
+		},
+		{
+			name: "python spread between keys", language: pythonLanguage(t), file: "a.py",
+			source: pyImports + "base = {'typ': 'JWT'}\njwt.encode({'a': 1, **base, 'typ': 'X'})\n",
+			callee: "jwt//encode", index: 0,
+			want: []CallArgument{property("a", literalValue("1")), property("typ", literalValue("'X'"))},
+		},
+		{
+			name: "python keys with an escape or of bytes", language: pythonLanguage(t), file: "a.py",
+			source: pyImports + "jwt.encode({'esc\\n': 6, b'by': 7, 'ok': 1, 0x10: 2})\n",
+			callee: "jwt//encode", index: 0,
+			want: []CallArgument{property("ok", literalValue("1")), property("16", literalValue("2"))},
+		},
+		{
+			name: "number keys as the runtime names them", language: javascriptLanguage(t), file: "a.js",
+			source: jsImports + "crypto.createHash({ 0x10: 1, 1.0: 2, 1.5: 3 });\n",
+			callee: "createHash", index: 0,
+			want: []CallArgument{property("16", literalValue("1")), property("1", literalValue("2")), property("1.5", literalValue("3"))},
+		},
+		{
+			name: "as const", language: typescriptLanguage(t), file: "a.ts",
+			source: tsImports + "crypto.createHash({ a: 1 } as const);\n",
+			callee: "createHash", index: 0,
+			want: []CallArgument{property("a", literalValue("1"))},
+		},
+		{
+			name: "await", language: javascriptLanguage(t), file: "a.js",
+			source: jsImports + "async function g() {\n  crypto.createHash(await { a: 1 });\n}\n",
+			callee: "createHash", index: 0,
+			want: []CallArgument{property("a", literalValue("1"))},
 		},
 		{
 			name: "array value", language: javascriptLanguage(t), file: "a.js",
@@ -779,16 +828,16 @@ func TestObjectArgumentKeepsItsEdges(t *testing.T) {
 func TestObjectPropertiesStopAtTheModellingLimits(t *testing.T) {
 	var wide strings.Builder
 	wide.WriteString("f({ ")
-	for i := range maxArgumentProperties + 1 {
+	for i := range maxObjectProperties + 1 {
 		fmt.Fprintf(&wide, "p%d: %d, ", i, i)
 	}
 	wide.WriteString("});\n")
 
 	cg := buildAndClose(t, javascriptLanguage(t), "a.js", wide.String())
 	properties := argumentsOf(t, cg, "f")[0].Properties
-	require.Len(t, properties, maxArgumentProperties)
+	require.Len(t, properties, maxObjectProperties)
 	assert.Equal(t, "p0", properties[0].Name)
-	assert.Equal(t, "p63", properties[63].Name)
+	assert.Equal(t, fmt.Sprintf("p%d", maxObjectProperties-1), properties[maxObjectProperties-1].Name)
 	assert.Empty(t, cg.Truncations(), "a modelling limit records no truncation")
 
 	cg = buildAndClose(t, javascriptLanguage(t), "a.js", "f({ a: { b: { c: { d: 1 } } } });\n")
@@ -818,12 +867,12 @@ func TestObjectsOfAFileStopAtTheirLimit(t *testing.T) {
 }
 
 func TestProperty(t *testing.T) {
-	alg := property("alg", literalValue("'HS256'"))
-	argument := CallArgument{Properties: []CallArgument{alg, property("alg", literalValue("'none'"))}}
+	alg := property("alg", literalValue("'none'"))
+	argument := CallArgument{Properties: []CallArgument{property("alg", literalValue("'HS256'")), alg}}
 
 	got, found := argument.Property("alg")
 	assert.True(t, found)
-	assert.Equal(t, alg, got, "the first property of the name wins")
+	assert.Equal(t, alg, got, "the last property of the name wins, as in JavaScript and Python")
 	_, found = argument.Property("typ")
 	assert.False(t, found)
 }
@@ -934,4 +983,70 @@ func TestObjectOfAnOuterScopeKeepsItsProperties(t *testing.T) {
 			assert.Equal(t, want, argumentsOf(t, cg, "f")[0].Properties)
 		})
 	}
+}
+
+func countProperties(properties []CallArgument) int {
+	count := len(properties)
+	for _, property := range properties {
+		count += countProperties(property.Properties)
+	}
+	return count
+}
+
+func nestedObjects(width int) string {
+	var source strings.Builder
+	for level, name := range []string{"a", "b", "c"} {
+		fmt.Fprintf(&source, "const %s = {", name)
+		for i := range width {
+			if level == 0 {
+				fmt.Fprintf(&source, " p%d: 1,", i)
+			} else {
+				fmt.Fprintf(&source, " q%d: %s,", i, []string{"a", "b"}[level-1])
+			}
+		}
+		source.WriteString(" };\n")
+	}
+	return source.String()
+}
+
+func TestObjectKeepsAPropertyBudgetOverAllLevels(t *testing.T) {
+	cg := buildAndClose(t, javascriptLanguage(t), "a.js", nestedObjects(64)+"f({ z: c });\n")
+
+	properties := argumentsOf(t, cg, "f")[0].Properties
+	require.Len(t, properties, 1)
+	assert.Equal(t, "z", properties[0].Name)
+	assert.LessOrEqual(t, countProperties(properties), maxObjectProperties)
+	assert.Empty(t, cg.Truncations(), "a modelling limit records no truncation")
+}
+
+func TestPropertiesOfAFileStopAtTheirBudget(t *testing.T) {
+	var source strings.Builder
+	source.WriteString("const c = {")
+	for i := range maxObjectProperties {
+		fmt.Fprintf(&source, " p%d: 1,", i)
+	}
+	source.WriteString(" };\n")
+	for range maxAttachedProperties/maxObjectProperties + 1 {
+		source.WriteString("f(c);\n")
+	}
+	source.WriteString("g(c);\n")
+
+	cg := buildAndClose(t, javascriptLanguage(t), "a.js", source.String())
+
+	require.Equal(t, []TruncationKind{TruncationLocalValues}, truncationKinds(cg))
+	assert.Positive(t, cg.Truncations()[0].Line)
+	assert.Nil(t, argumentsOf(t, cg, "g")[0].Properties, "past the budget an argument gets no property")
+}
+
+func TestPropertyWithTooManyValuesGivesNone(t *testing.T) {
+	var source strings.Builder
+	source.WriteString("import jwt\nx = 0\n")
+	for i := range maxArgumentValues + 4 {
+		fmt.Fprintf(&source, "x = %d\n", i+1)
+	}
+	source.WriteString("jwt.encode({'a': x, 'b': 1})\n")
+
+	cg := buildAndClose(t, pythonLanguage(t), "a.py", source.String())
+
+	assert.Equal(t, []CallArgument{property("a"), property("b", literalValue("1"))}, argumentsOf(t, cg, "jwt//encode")[0].Properties)
 }

@@ -40,7 +40,8 @@ func ecmascriptProfile(code, signatureFallback core.LanguageCode) languageProfil
 		objects: map[string]objectShape{
 			"object": {
 				pair: "pair", key: named("key"), value: named("value"),
-				keys:      map[string]bool{"property_identifier": true, "number": true},
+				keys:      map[string]bool{"property_identifier": true},
+				numbers:   map[string]bool{"number": true},
 				shorthand: "shorthand_property_identifier",
 				spread:    "spread_element",
 			},

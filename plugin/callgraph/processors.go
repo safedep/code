@@ -70,10 +70,10 @@ func (cg *CallGraph) enterClass(class *sitter.Node, metadata processorMetadata) 
 type processorResult struct {
 	ImmediateAssignments []*assignmentNode
 
-	// Properties are the properties of an object literal or a dictionary.
-	// A parent gives them on only when its value is the object, as for
+	// object is the object literal or the dictionary that the node is. A
+	// parent gives it on only when its value is the object, as for
 	// parentheses.
-	Properties []CallArgument
+	object *object
 }
 
 func newProcessorResult() processorResult {
@@ -171,9 +171,9 @@ func processChildrenWith(node *sitter.Node, treeData []byte, currentNamespace st
 		child := node.Child(i)
 		result := process(child, treeData, currentNamespace, callGraph, childMetadata)
 		childrenResults.addResults(result)
-		if result.Properties != nil || childrenResults.Properties != nil {
+		if result.object != nil || childrenResults.object != nil {
 			if _, transparent := callGraph.profile.transparent[node.Type()]; transparent && child.IsNamed() {
-				childrenResults.Properties = result.Properties
+				childrenResults.object = result.object
 			}
 		}
 	}
@@ -455,7 +455,7 @@ func resolveCallArguments(argumentsListNode *sitter.Node, treeData []byte, curre
 		scope := callGraph.scopeOf(metadata)
 		argument := callGraph.assignmentGraph.argumentOf(callGraph.valuesOf(valueNode, childProcessorResult, treeData, currentNamespace, scope))
 		argument.Name = name
-		argument.Properties = callGraph.propertiesOf(valueNode, childProcessorResult, treeData, scope)
+		argument.Properties = callGraph.attach(callGraph.objectOf(valueNode, childProcessorResult, treeData, scope), childNode, currentNamespace)
 		result = append(result, argument)
 	}
 
@@ -603,143 +603,4 @@ func (cg *CallGraph) unwrap(node *sitter.Node) *sitter.Node {
 		node = node.NamedChild(0)
 	}
 	return node
-}
-
-// objectLiteralProcessor processes each member of an object literal or a
-// dictionary one time, as skipResultsProcessor does, and gives the
-// properties of the object. A pair with a plain key gives a property with
-// the values of its value. A shorthand reads the name, and a spread of a
-// name copies the properties that the name holds. A computed key and a
-// method give no property. The object gives no value.
-func objectLiteralProcessor(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
-	result := newProcessorResult()
-	if node == nil {
-		return result
-	}
-	shape := callGraph.profile.objects[node.Type()]
-	var properties []CallArgument
-	add := func(property ...CallArgument) {
-		properties = append(properties, property[:min(len(property), maxArgumentProperties-len(properties))]...)
-	}
-
-	processChildrenWith(node, treeData, currentNamespace, callGraph, metadata, func(member *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
-		switch member.Type() {
-		case shape.pair:
-			value := shape.value.of(member)
-			var valueResult processorResult
-			memberResult := processChildrenWith(member, treeData, currentNamespace, callGraph, metadata, func(part *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
-				partResult := processNode(part, treeData, currentNamespace, callGraph, metadata)
-				if value != nil && part.Equal(value) {
-					valueResult = partResult
-				}
-				return partResult
-			})
-			if name, ok := callGraph.profile.propertyName(shape, shape.key.of(member), treeData); ok && value != nil {
-				add(callGraph.property(name, value, valueResult, treeData, currentNamespace, callGraph.scopeOf(metadata)))
-			}
-			return memberResult
-		case shape.shorthand:
-			add(callGraph.shorthandProperty(member, treeData, currentNamespace, callGraph.scopeOf(metadata)))
-		case shape.spread:
-			if spread := callGraph.unwrap(member.NamedChild(0)); spread != nil && spread.Type() == "identifier" {
-				add(callGraph.locals.propertiesOf(spread.Content(treeData), callGraph.scopeOf(metadata))...)
-			}
-		}
-		return processNode(member, treeData, currentNamespace, callGraph, metadata)
-	})
-
-	result.Properties = properties
-	return result
-}
-
-// property makes the property of a key and its value. A value that is an
-// object gives its properties, one level less deep.
-func (cg *CallGraph) property(name string, value *sitter.Node, result processorResult, treeData []byte, currentNamespace, scope string) CallArgument {
-	property := cg.assignmentGraph.argumentOf(cg.valuesOf(value, result, treeData, currentNamespace, scope))
-	property.Name = name
-	property.Properties = withinDepth(cg.propertiesOf(value, result, treeData, scope), maxPropertyDepth-1)
-	return property
-}
-
-// shorthandProperty makes the property of a shorthand, as modulusLength in
-// { modulusLength }, from the binding of the name. A name with no binding
-// gives a property with no value, and adds no node.
-func (cg *CallGraph) shorthandProperty(shorthand *sitter.Node, treeData []byte, currentNamespace, scope string) CallArgument {
-	name := shorthand.Content(treeData)
-	property := CallArgument{Name: name, Values: []ArgumentValue{}}
-	if binding, ok := searchSymbolInScopeChain(name, currentNamespace, cg); ok {
-		property.Values = cg.assignmentGraph.argumentOf(cg.assignmentGraph.resolve(binding.Namespace)).Values
-	}
-	property.Properties = withinDepth(cg.locals.propertiesOf(name, scope), maxPropertyDepth-1)
-	return property
-}
-
-// propertiesOf returns the properties of an expression and the result of
-// its processor: the properties of an object literal, or the properties
-// that a local name holds.
-func (cg *CallGraph) propertiesOf(expression *sitter.Node, result processorResult, treeData []byte, scope string) []CallArgument {
-	if result.Properties != nil {
-		return result.Properties
-	}
-	if expression = cg.unwrap(expression); expression != nil && expression.Type() == "identifier" {
-		return cg.locals.propertiesOf(expression.Content(treeData), scope)
-	}
-	return nil
-}
-
-// recordProperties records the properties of the value of a declaration
-// or an assignment under the name, so that an argument that is the name
-// reads them. Each other name of the left side, as in a destructuring or
-// a tuple, is declared, so that it hides an object of an outer scope. A
-// declaration writes the key of its scope. An assignment that does not
-// declare writes the key of the name that the scope chain holds.
-func (cg *CallGraph) recordProperties(left, value *sitter.Node, result processorResult, treeData []byte, currentNamespace, scope string, declares bool) {
-	if left == nil || !cg.profile.overlayScopes {
-		return
-	}
-	properties := cg.propertiesOf(value, result, treeData, scope)
-	if left.Type() != "identifier" || properties == nil {
-		if declares {
-			for _, name := range declaredNames(left) {
-				cg.declareLocal(name, treeData, currentNamespace, scope)
-			}
-		}
-		return
-	}
-	key := scope + namespaceSeparator + left.Content(treeData)
-	if !declares {
-		if existing, ok := cg.locals.local(left.Content(treeData), scope); ok {
-			key = existing.Namespace
-		}
-	}
-	cg.overlay().record(key, left, properties)
-}
-
-// withinDepth returns the properties with at most levels of nesting. It
-// returns the same slice when the properties are within the depth.
-func withinDepth(properties []CallArgument, levels int) []CallArgument {
-	if propertyDepth(properties) <= levels {
-		return properties
-	}
-	if levels <= 0 {
-		return nil
-	}
-	trimmed := make([]CallArgument, len(properties))
-	for i, property := range properties {
-		property.Properties = withinDepth(property.Properties, levels-1)
-		trimmed[i] = property
-	}
-	return trimmed
-}
-
-// propertyDepth returns the levels of nesting of the properties.
-func propertyDepth(properties []CallArgument) int {
-	if len(properties) == 0 {
-		return 0
-	}
-	depth := 0
-	for _, property := range properties {
-		depth = max(depth, propertyDepth(property.Properties))
-	}
-	return depth + 1
 }

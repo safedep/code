@@ -26,16 +26,23 @@ const (
 	// record would mark such a file as partial.
 	maxLocalValues = 16
 
-	// maxArgumentProperties and maxPropertyDepth limit the properties of
-	// one object and their nesting. maxArgumentValues limits the values of
-	// one argument or property, in every language: an argument with more
-	// values gives none. It is higher than maxLocalValues, because the
-	// operands of an expression add their values. These are limits of the
-	// model, not of the resources: the build drops the rest with no
-	// record, so a dropped value reads as missing, never as wrong.
-	maxArgumentProperties = 64
-	maxPropertyDepth      = 3
-	maxArgumentValues     = 32
+	// maxObjectProperties limits the properties of one object over all
+	// its levels, and maxPropertyDepth their nesting. maxArgumentValues
+	// limits the values of one argument or property, in every language: an
+	// argument with more values gives none. It is higher than
+	// maxLocalValues, because the operands of an expression add their
+	// values. These are limits of the model, not of the resources: the
+	// build drops the rest with no record, so a dropped value reads as
+	// missing, never as wrong.
+	maxObjectProperties = 256
+	maxPropertyDepth    = 3
+	maxArgumentValues   = 32
+
+	// maxAttachedProperties limits the properties that the arguments of one
+	// file hold, over all levels. A call that passes a name shares the
+	// object of the name, but a consumer that walks the arguments pays for
+	// each copy. Past it the build records TruncationLocalValues.
+	maxAttachedProperties = 100000
 )
 
 // valueOverlay holds the values that the local names of a file bind, as
@@ -52,7 +59,7 @@ type valueOverlay struct {
 	// objects hold the properties of the objects that the local names
 	// hold, by the key of the name. A call that passes a name shares the
 	// slice.
-	objects map[string][]CallArgument
+	objects map[string]*object
 
 	// saturated holds the keys of the names and the objects past
 	// maxLocalValues. They give no value.
@@ -187,26 +194,26 @@ func (cg *CallGraph) importName(name, currentNamespace string) bool {
 // merges its properties into the first ones: a property of both writes
 // has the values of both, as a name with two writes has. An object with a
 // property past maxLocalValues gives no property.
-func (o *valueOverlay) record(key string, nameNode *sitter.Node, properties []CallArgument) {
+func (o *valueOverlay) record(key string, nameNode *sitter.Node, value *object) {
 	if o.saturated[key] || !o.roomForObject(key, nameNode) || !o.roomForNames(key, nameNode, key) {
 		return
 	}
 	o.graph.addNode(key, nameNode)
-	if existing, exists := o.objects[key]; exists {
-		merged, saturated := mergeProperties(existing, properties)
+	if existing := o.objects[key]; existing != nil {
+		merged, saturated := mergeProperties(existing.properties, value.properties)
 		if saturated {
 			o.saturated[key] = true
-			o.objects[key] = nil
+			delete(o.objects, key)
 			return
 		}
-		properties = merged
+		value = objectOfProperties(merged)
 	}
-	o.objects[key] = properties
+	o.objects[key] = value
 }
 
 // mergeProperties returns the properties of a and the properties of b, in
 // a new slice. A property of both has the values and the properties of
-// both. The result keeps at most maxArgumentProperties. It reports that a
+// both. It reports that a
 // property has more than maxLocalValues values.
 func mergeProperties(a, b []CallArgument) ([]CallArgument, bool) {
 	merged := slices.Clone(a)
@@ -225,7 +232,7 @@ func mergeProperties(a, b []CallArgument) ([]CallArgument, bool) {
 				}
 				merged[i].Properties = properties
 			}
-		case len(merged) < maxArgumentProperties:
+		default:
 			merged = append(merged, property)
 		}
 	}
@@ -254,15 +261,15 @@ func (o *valueOverlay) roomForObject(key string, nameNode *sitter.Node) bool {
 		return false
 	}
 	if o.objects == nil {
-		o.objects = make(map[string][]CallArgument)
+		o.objects = make(map[string]*object)
 	}
 	return true
 }
 
-// propertiesOf returns the properties of the object that the nearest local
-// name of the scope chain holds. A declared name that holds no object, as a
-// parameter, hides an object of an outer scope.
-func (o *valueOverlay) propertiesOf(name, scope string) []CallArgument {
+// objectOf returns the object that the nearest local name of the scope
+// chain holds. A declared name that holds no object, as a parameter, hides
+// an object of an outer scope.
+func (o *valueOverlay) objectOf(name, scope string) *object {
 	if o == nil || o.objectsFull {
 		return nil
 	}

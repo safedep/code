@@ -39,15 +39,18 @@ type CallArgument struct {
 	// Properties are the members of an object literal or a dictionary that
 	// the argument is, or that the name in the argument holds, as
 	// modulusLength in f('rsa', { modulusLength: 2048 }). It is nil for any
-	// other argument. Each property is a CallArgument with a Name.
+	// other argument. Each property is a CallArgument with a Name. An empty
+	// object gives an empty slice. JSON leaves an empty slice out, so it
+	// decodes as nil.
 	Properties []CallArgument `json:",omitempty"`
 }
 
-// Property returns the first property with the name.
+// Property returns the property with the name. Of two properties with one
+// name, the last one wins, as in JavaScript and Python.
 func (a CallArgument) Property(name string) (CallArgument, bool) {
-	for _, property := range a.Properties {
-		if property.Name == name {
-			return property, true
+	for i := len(a.Properties) - 1; i >= 0; i-- {
+		if a.Properties[i].Name == name {
+			return a.Properties[i], true
 		}
 	}
 	return CallArgument{}, false
@@ -162,8 +165,10 @@ type CallGraph struct {
 	assignmentGraph assignmentGraph
 	// locals is the overlay of the values of local names. It is nil until
 	// a processor binds a local name, and build drops it at the end.
-	locals            *valueOverlay
-	classConstructors map[string]bool
+	locals *valueOverlay
+	// attachedProperties counts the properties that the arguments hold.
+	attachedProperties int
+	classConstructors  map[string]bool
 	// results holds the values of the calls of a shaped language that are
 	// no instance of a type, so a call on one has an unknown receiver.
 	results map[string]bool

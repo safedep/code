@@ -1,0 +1,285 @@
+package callgraph
+
+import (
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/safedep/code/pkg/ts"
+	sitter "github.com/smacker/go-tree-sitter"
+)
+
+// object holds the properties of an object literal or a dictionary, their
+// count over all levels and their depth. It does not change once a
+// processor gives it, so calls and records share it.
+type object struct {
+	properties []CallArgument
+	count      int
+	depth      int
+
+	// nested is the object one level less deep, made on the first use, so
+	// that an object can sit under a property within maxPropertyDepth.
+	nested *object
+}
+
+func newObject() *object {
+	return &object{properties: []CallArgument{}}
+}
+
+// objectOfProperties makes the object of properties within the limits of
+// the model.
+func objectOfProperties(properties []CallArgument) *object {
+	o := newObject()
+	for _, property := range properties {
+		o.set(property)
+	}
+	return o
+}
+
+// set adds a property whose properties are within maxPropertyDepth-1
+// levels, as the properties of an object of at most maxPropertyDepth. A
+// property of the same name is replaced in place, as the last duplicate
+// key wins in JavaScript and Python. A property that does not fit in
+// maxObjectProperties keeps no properties of its own, or is dropped.
+func (o *object) set(property CallArgument) {
+	i := slices.IndexFunc(o.properties, func(p CallArgument) bool { return p.Name == property.Name })
+	count := o.count
+	if i >= 0 {
+		count -= 1 + countOf(o.properties[i].Properties)
+	}
+	cost := 1 + countOf(property.Properties)
+	if count+cost > maxObjectProperties {
+		property.Properties, cost = nil, 1
+		if count+cost > maxObjectProperties {
+			return
+		}
+	}
+	if i >= 0 {
+		o.properties[i] = property
+	} else {
+		o.properties = append(o.properties, property)
+	}
+	o.count = count + cost
+	o.depth = max(o.depth, 1+depthOf(property.Properties))
+}
+
+// shallow returns the object within maxPropertyDepth-1 levels.
+func (o *object) shallow() *object {
+	if o.depth < maxPropertyDepth {
+		return o
+	}
+	if o.nested == nil {
+		o.nested = objectOfProperties(withinDepth(o.properties, maxPropertyDepth-1))
+	}
+	return o.nested
+}
+
+func countOf(properties []CallArgument) int {
+	count := len(properties)
+	for _, property := range properties {
+		count += countOf(property.Properties)
+	}
+	return count
+}
+
+func depthOf(properties []CallArgument) int {
+	if len(properties) == 0 {
+		return 0
+	}
+	depth := 0
+	for _, property := range properties {
+		depth = max(depth, depthOf(property.Properties))
+	}
+	return depth + 1
+}
+
+// withinDepth returns a copy of the properties with at most levels of
+// nesting.
+func withinDepth(properties []CallArgument, levels int) []CallArgument {
+	if levels <= 0 || properties == nil {
+		return nil
+	}
+	trimmed := make([]CallArgument, len(properties))
+	for i, property := range properties {
+		property.Properties = withinDepth(property.Properties, levels-1)
+		trimmed[i] = property
+	}
+	return trimmed
+}
+
+// objectLiteralProcessor processes each member of an object literal or a
+// dictionary one time, as skipResultsProcessor does, and gives the object.
+// A pair with a plain key gives a property with the values of its value. A
+// shorthand reads the name, and a spread of a local name copies the
+// properties that the name holds. A later key replaces an earlier one. The
+// object gives no value, so the edges do not change.
+//
+// Known gaps, each one a missing property and never a wrong one: a
+// computed key, a key with an escape, a method, a spread of a name that
+// holds no recorded object or of an object literal (the properties around
+// it read as sure), dict(alg=...) and **kw in Python, a comprehension, an
+// object in a ternary, in opts || {} or in an array, Object.assign, a write
+// to a member as o.b = 2 or o['z'] = 3, o.update(), the first name of
+// y = z = {}, a walrus or a tuple assignment of an object, <any>{} of
+// TypeScript, and a use before the declaration.
+func objectLiteralProcessor(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
+	result := newProcessorResult()
+	if node == nil {
+		return result
+	}
+	shape := callGraph.profile.objects[node.Type()]
+	scope := callGraph.scopeOf(metadata)
+	o := newObject()
+
+	processChildrenWith(node, treeData, currentNamespace, callGraph, metadata, func(member *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
+		switch member.Type() {
+		case shape.pair:
+			value := shape.value.of(member)
+			var valueResult processorResult
+			memberResult := processChildrenWith(member, treeData, currentNamespace, callGraph, metadata, func(part *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
+				partResult := processNode(part, treeData, currentNamespace, callGraph, metadata)
+				if value != nil && part.Equal(value) {
+					valueResult = partResult
+				}
+				return partResult
+			})
+			if name, ok := callGraph.profile.propertyName(shape, shape.key.of(member), treeData); ok && value != nil {
+				property := callGraph.assignmentGraph.argumentOf(callGraph.valuesOf(value, valueResult, treeData, currentNamespace, scope))
+				property.Name = name
+				property.Properties = nestedProperties(callGraph.objectOf(value, valueResult, treeData, scope))
+				o.set(property)
+			}
+			return memberResult
+		case shape.shorthand:
+			o.set(callGraph.shorthandProperty(member, treeData, currentNamespace, scope))
+		case shape.spread:
+			if spread := callGraph.unwrap(member.NamedChild(0)); spread != nil && spread.Type() == "identifier" {
+				if spreadObject := callGraph.locals.objectOf(spread.Content(treeData), scope); spreadObject != nil {
+					for _, property := range spreadObject.properties {
+						o.set(property)
+					}
+				}
+			}
+		}
+		return processNode(member, treeData, currentNamespace, callGraph, metadata)
+	})
+
+	result.object = o
+	return result
+}
+
+// nestedProperties returns the properties of an object that a property
+// holds, one level less deep, or nil for no object.
+func nestedProperties(o *object) []CallArgument {
+	if o == nil {
+		return nil
+	}
+	return o.shallow().properties
+}
+
+// shorthandProperty makes the property of a shorthand, as modulusLength in
+// { modulusLength }, from the binding of the name. A name with no binding
+// gives a property with no value, and adds no node.
+func (cg *CallGraph) shorthandProperty(shorthand *sitter.Node, treeData []byte, currentNamespace, scope string) CallArgument {
+	name := shorthand.Content(treeData)
+	property := CallArgument{Name: name, Values: []ArgumentValue{}}
+	if binding, ok := searchSymbolInScopeChain(name, currentNamespace, cg); ok {
+		property.Values = cg.assignmentGraph.argumentOf(cg.assignmentGraph.resolve(binding.Namespace)).Values
+	}
+	property.Properties = nestedProperties(cg.locals.objectOf(name, scope))
+	return property
+}
+
+// objectOf returns the object of an expression and the result of its
+// processor: an object literal, or the object that a local name holds.
+func (cg *CallGraph) objectOf(expression *sitter.Node, result processorResult, treeData []byte, scope string) *object {
+	if result.object != nil {
+		return result.object
+	}
+	if expression = cg.unwrap(expression); expression != nil && expression.Type() == "identifier" {
+		return cg.locals.objectOf(expression.Content(treeData), scope)
+	}
+	return nil
+}
+
+// attach returns the properties of an object for an argument. The
+// arguments of one file hold at most maxAttachedProperties properties.
+// Past the budget an argument gets none, and the build records
+// TruncationLocalValues.
+func (cg *CallGraph) attach(o *object, argument *sitter.Node, currentNamespace string) []CallArgument {
+	if o == nil {
+		return nil
+	}
+	if cg.attachedProperties+o.count > maxAttachedProperties {
+		cg.truncate(TruncationLocalValues, currentNamespace, argument)
+		return nil
+	}
+	cg.attachedProperties += o.count
+	return o.properties
+}
+
+// recordProperties records the object of the value of a declaration or an
+// assignment under the name, so that an argument that is the name reads
+// it. Each other name of the left side, as in a destructuring or a tuple,
+// is declared, so that it hides an object of an outer scope. A declaration
+// writes the key of its scope. An assignment that does not declare writes
+// the key of the name that the scope chain holds.
+func (cg *CallGraph) recordProperties(left, value *sitter.Node, result processorResult, treeData []byte, currentNamespace, scope string, declares bool) {
+	if left == nil || !cg.profile.overlayScopes {
+		return
+	}
+	o := cg.objectOf(value, result, treeData, scope)
+	if left.Type() != "identifier" || o == nil {
+		if declares {
+			for _, name := range declaredNames(left) {
+				cg.declareLocal(name, treeData, currentNamespace, scope)
+			}
+		}
+		return
+	}
+	key := scope + namespaceSeparator + left.Content(treeData)
+	if !declares {
+		if existing, ok := cg.locals.local(left.Content(treeData), scope); ok {
+			key = existing.Namespace
+		}
+	}
+	cg.overlay().record(key, left, o)
+}
+
+// propertyName returns the name of a property key: the runtime name of a
+// number, or the content of a string with no escape and no bytes prefix.
+// A computed key has no name.
+func (p *languageProfile) propertyName(shape objectShape, key *sitter.Node, treeData []byte) (string, bool) {
+	if key == nil {
+		return "", false
+	}
+	switch {
+	case shape.keys[key.Type()]:
+		return key.Content(treeData), true
+	case shape.numbers[key.Type()]:
+		return numberName(key.Content(treeData))
+	}
+	for _, part := range ts.NamedChildren(key) {
+		switch {
+		case p.strings.fragments[part.Type()] && part.NamedChildCount() > 0:
+			return "", false
+		case p.strings.quotes[part.Type()] && strings.ContainsAny(part.Content(treeData), "bB"):
+			return "", false
+		}
+	}
+	return p.memberName(key, treeData)
+}
+
+// numberName returns the name that the runtime gives a number key, as 16
+// for 0x10 and 1 for 1.0.
+func numberName(text string) (string, bool) {
+	if n, err := strconv.ParseInt(text, 0, 64); err == nil {
+		return strconv.FormatInt(n, 10), true
+	}
+	f, err := strconv.ParseFloat(strings.ReplaceAll(text, "_", ""), 64)
+	if err != nil || math.Abs(f) >= 1e21 {
+		return "", false
+	}
+	return strconv.FormatFloat(f, 'f', -1, 64), true
+}

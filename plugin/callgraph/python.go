@@ -40,7 +40,7 @@ var pythonProfile = languageProfile{
 		"named_expression": named("name"),
 	},
 	objects: map[string]objectShape{
-		"dictionary": {pair: "pair", key: named("key"), value: named("value"), keys: map[string]bool{"integer": true}, spread: "dictionary_splat"},
+		"dictionary": {pair: "pair", key: named("key"), value: named("value"), numbers: map[string]bool{"integer": true}, spread: "dictionary_splat"},
 	},
 	ignored: map[string]bool{"comment": true, "import_from_statement": true, "import_statement": true},
 	reachable: map[string]bool{
