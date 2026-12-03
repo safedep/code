@@ -1,7 +1,6 @@
 package callgraph
 
 import (
-	"strconv"
 	"strings"
 
 	"github.com/safedep/code/pkg/ts"
@@ -29,41 +28,41 @@ type processorMetadata struct {
 	// scope is the overlay scope of the node: the file, a function or a
 	// class. Each function, named or not, has a scope of its own, so two
 	// callbacks in one namespace do not share their local names. Only the
-	// overlay uses it, so the edges do not change. functionParent is the
-	// scope that a function in a class body chains to: a method does not
+	// overlay uses it, so the edges do not change. In a class body,
+	// classParent is the scope that a method chains to: a method does not
 	// see the names of its class body.
-	scope          string
-	functionParent string
-}
-
-// scopeOf returns the overlay scope of the metadata.
-func (cg *CallGraph) scopeOf(metadata processorMetadata) string {
-	if metadata.scope == "" {
-		return cg.FileName
-	}
-	return metadata.scope
+	scope       scopeID
+	classParent scopeID
+	inClass     bool
 }
 
 // enterFunction returns the metadata of the body of a function: a new
 // overlay scope, with the parameters declared in it.
 func (cg *CallGraph) enterFunction(function *sitter.Node, treeData []byte, currentNamespace string, metadata processorMetadata) processorMetadata {
-	parent := metadata.functionParent
-	if parent == "" {
-		parent = cg.scopeOf(metadata)
+	if cg.locals == nil {
+		return metadata
 	}
-	metadata.scope = parent + namespaceSeparator + "#" + strconv.FormatUint(uint64(function.StartByte()), 10)
-	metadata.functionParent = ""
+	parent := metadata.scope
+	if metadata.inClass {
+		parent = metadata.classParent
+	}
+	metadata.scope = cg.locals.newScope(parent, currentNamespace)
+	metadata.inClass = false
 	cg.declareParameters(function, treeData, currentNamespace, metadata.scope)
 	return metadata
 }
 
 // enterClass returns the metadata of the body of a class: a new overlay
 // scope that the methods of the class do not chain to.
-func (cg *CallGraph) enterClass(class *sitter.Node, metadata processorMetadata) processorMetadata {
-	if metadata.functionParent == "" {
-		metadata.functionParent = cg.scopeOf(metadata)
+func (cg *CallGraph) enterClass(classNamespace string, metadata processorMetadata) processorMetadata {
+	if cg.locals == nil {
+		return metadata
 	}
-	metadata.scope = cg.scopeOf(metadata) + namespaceSeparator + "%" + strconv.FormatUint(uint64(class.StartByte()), 10)
+	if !metadata.inClass {
+		metadata.classParent = metadata.scope
+	}
+	metadata.scope = cg.locals.newScope(metadata.scope, classNamespace)
+	metadata.inClass = true
 	return metadata
 }
 
@@ -196,7 +195,7 @@ func declarationProcessor(node *sitter.Node, treeData []byte, currentNamespace s
 	if node == nil {
 		return newProcessorResult()
 	}
-	scope := callGraph.scopeOf(metadata)
+	scope := metadata.scope
 	for _, name := range declaredNames(callGraph.profile.declarations[node.Type()].of(node)) {
 		callGraph.declareLocal(name, treeData, currentNamespace, scope)
 	}
@@ -303,7 +302,7 @@ func defineClass(classDefNode *sitter.Node, treeData []byte, classNamespace stri
 	}
 
 	metadata.insideClass = true
-	processChildren(classBody, treeData, classNamespace, callGraph, callGraph.enterClass(classDefNode, metadata))
+	processChildren(classBody, treeData, classNamespace, callGraph, callGraph.enterClass(classNamespace, metadata))
 }
 
 // functionDefinitionProcessor processes a function or a method in its own
@@ -381,7 +380,11 @@ func assignmentProcessor(node *sitter.Node, treeData []byte, currentNamespace st
 	}
 
 	result := processNode(rightNode, treeData, currentNamespace, callGraph, metadata)
-	callGraph.recordProperties(leftNode, rightNode, result, treeData, currentNamespace, callGraph.scopeOf(metadata), callGraph.profile.assignmentDeclares)
+	mode := assigns
+	if callGraph.profile.assignmentDeclares {
+		mode = declaresLocal
+	}
+	callGraph.recordProperties(leftNode, rightNode, result, treeData, currentNamespace, metadata.scope, mode)
 	for _, assigneeNode := range assigneeNodes {
 		for _, immediateAssignment := range result.ImmediateAssignments {
 			callGraph.assignmentGraph.addAssignment(assigneeNode.Namespace, nil, immediateAssignment.Namespace, nil)
@@ -452,7 +455,7 @@ func resolveCallArguments(argumentsListNode *sitter.Node, treeData []byte, curre
 		name, valueNode := callGraph.profile.argument(childNode, treeData)
 		childProcessorResult := processNode(valueNode, treeData, currentNamespace, callGraph, metadata)
 
-		scope := callGraph.scopeOf(metadata)
+		scope := metadata.scope
 		argument := callGraph.assignmentGraph.argumentOf(callGraph.argumentValues(valueNode, childProcessorResult, treeData, currentNamespace, scope))
 		argument.Name = name
 		argument.Properties = callGraph.attach(callGraph.objectOf(valueNode, childProcessorResult, treeData, scope), childNode, currentNamespace)
@@ -466,23 +469,51 @@ func resolveCallArguments(argumentsListNode *sitter.Node, treeData []byte, curre
 // its processor. A local name that the overlay holds gives the values of
 // the overlay. The operands of an expression are its values, as 5 and
 // time//Second for 5 * time.Second, or 1 and 10 for 1 << (10 * (iota + 1)).
-func (cg *CallGraph) valuesOf(expression *sitter.Node, result processorResult, treeData []byte, currentNamespace, scope string) []*assignmentNode {
+func (cg *CallGraph) valuesOf(expression *sitter.Node, result processorResult, treeData []byte, currentNamespace string, scope scopeID) []*assignmentNode {
 	expression = cg.unwrap(expression)
 	if values, ok := cg.localValues(expression, treeData, currentNamespace, scope); ok {
 		return values
 	}
 	values := []*assignmentNode{}
 	for _, node := range result.ImmediateAssignments {
-		values = append(values, cg.assignmentGraph.terminals(node)...)
+		terminals, ok := cg.operandValues(node, currentNamespace, scope)
+		if !ok {
+			terminals = cg.assignmentGraph.terminals(node)
+		}
+		// Past maxArgumentValues an argument gives no value, so the copy
+		// stops one value after it.
+		values = append(values, terminals[:min(len(terminals), maxArgumentValues+1-len(values))]...)
+		if len(values) > maxArgumentValues {
+			break
+		}
 	}
 	return values
+}
+
+// operandValues returns the overlay values of an operand of an expression
+// that is a local name, as bits in bits * 2. The assignment graph gives
+// such a name as a node of the function with no value, as a.go//main//bits.
+func (cg *CallGraph) operandValues(node *assignmentNode, currentNamespace string, scope scopeID) ([]*assignmentNode, bool) {
+	o := cg.locals
+	if o == nil || !cg.profile.localValues || node.kind != "identifier" || len(node.AssignedTo) > 0 {
+		return nil, false
+	}
+	name, ok := strings.CutPrefix(node.Namespace, currentNamespace+namespaceSeparator)
+	if !ok || strings.Contains(name, namespaceSeparator) {
+		return nil, false
+	}
+	local, ok := o.local(name, scope)
+	if !ok || len(local.AssignedTo) == 0 || o.saturated[local.Namespace] {
+		return nil, false
+	}
+	return o.graph.resolve(local.Namespace), true
 }
 
 // argumentValues returns the values of an argument: the value of a
 // qualified name of the profile, or else the values of the expression. The
 // qualified name gives its value in an argument only, so an assignment and
 // a receiver keep the names of the assignment graph.
-func (cg *CallGraph) argumentValues(expression *sitter.Node, result processorResult, treeData []byte, currentNamespace, scope string) []*assignmentNode {
+func (cg *CallGraph) argumentValues(expression *sitter.Node, result processorResult, treeData []byte, currentNamespace string, scope scopeID) []*assignmentNode {
 	if qualified := cg.profile.qualifiedValues; qualified != nil {
 		if names, ok := qualified(cg.unwrap(expression), treeData, currentNamespace, cg); ok {
 			values := make([]*assignmentNode, len(names))
@@ -554,7 +585,7 @@ func variableDeclaratorProcessor(declaratorNode *sitter.Node, treeData []byte, c
 	declaredVariableNode := declaratorNode.ChildByFieldName("name")
 	if declaredVariableNode != nil {
 		declaredVariableNamespace := currentNamespace + namespaceSeparator + declaredVariableNode.Content(treeData)
-		callGraph.recordProperties(declaredVariableNode, declaredValueNode, accumulatedResult, treeData, currentNamespace, callGraph.scopeOf(metadata), true)
+		callGraph.recordProperties(declaredVariableNode, declaredValueNode, accumulatedResult, treeData, currentNamespace, metadata.scope, declarationModeOf(declaratorNode))
 
 		for _, immediateAssignment := range accumulatedResult.ImmediateAssignments {
 			callGraph.assignmentGraph.addAssignment(

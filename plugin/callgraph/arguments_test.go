@@ -488,6 +488,9 @@ func TestGoLocalNameGivesItsValue(t *testing.T) {
 		{name: "write that reads the name", body: "func main() {\n\tn := 1024\n\tn = n * 2\n\trsa.GenerateKey(rand.Reader, n)\n}\n", callee: "rsa//GenerateKey", index: 1, want: []ArgumentValue{literalValue("1024"), literalValue("2")}},
 		{name: "copy before a later write", body: "func main() {\n\tn := 1024\n\tn = n * 2\n\tm := n\n\tn = 7\n\trsa.GenerateKey(rand.Reader, m)\n}\n", callee: "rsa//GenerateKey", index: 1, want: []ArgumentValue{literalValue("1024"), literalValue("2")}},
 		{name: "swap", body: "func main() {\n\ta := 1\n\tb := 2\n\ta, b = b, a\n\trsa.GenerateKey(rand.Reader, a)\n}\n", callee: "rsa//GenerateKey", index: 1, want: []ArgumentValue{literalValue("1"), literalValue("2")}},
+		{name: "name through an expression", body: "func main() {\n\tbits := 2048\n\tsize := bits * 2\n\trsa.GenerateKey(rand.Reader, size)\n}\n", callee: "rsa//GenerateKey", index: 1, want: []ArgumentValue{literalValue("2048"), literalValue("2")}},
+		{name: "name through an expression in a method", body: "type G struct{}\n\nfunc (g G) gen() {\n\tbits := 2048\n\tsize := bits + 0\n\trsa.GenerateKey(rand.Reader, size)\n}\n", callee: "rsa//GenerateKey", index: 1, want: []ArgumentValue{literalValue("2048"), literalValue("0")}},
+		{name: "name through an expression in a function literal", body: "func main() {\n\tgo func() {\n\t\tbits := 2048\n\t\trsa.GenerateKey(rand.Reader, bits*1)\n\t}()\n}\n", callee: "rsa//GenerateKey", index: 1, want: []ArgumentValue{literalValue("2048"), literalValue("1")}},
 		{name: "call and literal in one declaration", body: "func main() {\n\tc, b := elliptic.P256(), 2048\n\tecdsa.GenerateKey(c, b)\n}\n", callee: "ecdsa//GenerateKey", index: 0, want: value("crypto//elliptic//P256")},
 	}
 	for _, tc := range cases {
@@ -520,7 +523,7 @@ func TestGoLocalValuesStopAtTheirLimit(t *testing.T) {
 
 	require.Equal(t, []TruncationKind{TruncationLocalValues}, truncationKinds(cg))
 	assert.Positive(t, cg.Truncations()[0].Line)
-	assert.Contains(t, cg.Truncations()[0].Namespace, "//x")
+	assert.True(t, strings.HasPrefix(cg.Truncations()[0].Namespace, "big.go//main//x"), "the record names the namespace of the call graph, not the overlay key: %s", cg.Truncations()[0].Namespace)
 	args := argumentsOf(t, cg, "fmt//Println")
 	require.Len(t, args, 2)
 	assert.Equal(t, []ArgumentValue{{Namespace: "big.go//main//x0"}}, args[0].Values, "past the limit the overlay gives no value")
@@ -957,6 +960,8 @@ func TestObjectOfAnotherScopeGivesNoProperty(t *testing.T) {
 		{name: "python loop variable", language: pythonLanguage(t), file: "a.py", source: "headers = {'alg': 'none'}\ndef g(xs):\n    for headers in xs:\n        f(headers)\n"},
 		{name: "python lambda parameter", language: pythonLanguage(t), file: "a.py", source: "headers = {'alg': 'none'}\ng = lambda headers: f(headers)\n"},
 		{name: "python with name", language: pythonLanguage(t), file: "a.py", source: "headers = {'alg': 'none'}\ndef g():\n    with open() as headers:\n        f(headers)\n"},
+		{name: "python with names of a tuple", language: pythonLanguage(t), file: "a.py", source: "headers = {'alg': 'none'}\ndef g():\n    with open() as (headers, x):\n        f(headers)\n"},
+		{name: "python with names of a list", language: pythonLanguage(t), file: "a.py", source: "headers = {'alg': 'none'}\ndef g():\n    with open() as [headers, x]:\n        f(headers)\n"},
 		{name: "python class attribute in a method", language: pythonLanguage(t), file: "a.py", source: "class C:\n    headers = {'alg': 'none'}\n    def m(self):\n        f(headers)\n"},
 	}
 	for _, tc := range cases {
@@ -1210,4 +1215,35 @@ func TestJavaQualifiedConstantOfANameWithManyValuesRecordsNothing(t *testing.T) 
 
 	assert.Empty(t, cg.Truncations())
 	assert.Empty(t, argumentsOf(t, cg, "getInstance")[0].Values)
+}
+
+func TestObjectOfAnOuterLetThatACallbackWrites(t *testing.T) {
+	cases := []struct {
+		name   string
+		source string
+	}{
+		{name: "test callbacks", source: "describe('x', () => {\n  let cfg;\n  beforeEach(() => { cfg = { a: 1 }; });\n  it('y', () => { f(cfg); });\n});\n"},
+		{name: "functions of a module", source: "let client;\nfunction init() { client = { a: 1 }; }\nfunction use() { f(client); }\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cg := buildAndClose(t, javascriptLanguage(t), "a.js", tc.source)
+			assert.Equal(t, []CallArgument{property("a", literalValue("1"))}, argumentsOf(t, cg, "f")[0].Properties)
+		})
+	}
+}
+
+func TestObjectOfASecondDeclarationInOneFunctionGivesNoProperty(t *testing.T) {
+	source := "function g(a) {\n  if (a) { const c = { alg: 'none' }; } else { let c; c = load(); f(c); }\n}\n"
+	cg := buildAndClose(t, javascriptLanguage(t), "a.js", source)
+
+	assert.Nil(t, argumentsOf(t, cg, "f")[0].Properties)
+}
+
+func TestScopesStopAtTheirDepth(t *testing.T) {
+	source := "const o = { a: 1 };\nx = " + strings.Repeat("(o) => ", maxScopeDepth+10) + "f(o);\n"
+	cg := buildAndClose(t, javascriptLanguage(t), "a.js", source)
+
+	assert.Nil(t, argumentsOf(t, cg, "f")[0].Properties, "past the depth a name gives no object")
+	assert.Empty(t, cg.Truncations())
 }

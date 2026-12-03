@@ -2,6 +2,8 @@ package callgraph
 
 import (
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/safedep/code/pkg/ts"
 	sitter "github.com/smacker/go-tree-sitter"
@@ -45,6 +47,29 @@ const (
 	maxAttachedProperties = 100000
 )
 
+// scopeID numbers an overlay scope of a file. The file is fileScope. A
+// function past maxScopeDepth nested scopes gets noScope, and its names
+// give no overlay value.
+type scopeID int32
+
+const (
+	fileScope scopeID = 0
+	noScope   scopeID = -1
+
+	// maxScopeDepth limits the nesting of overlay scopes. A chain of
+	// thousands of nested callbacks would make each lookup walk the whole
+	// chain.
+	maxScopeDepth = 64
+)
+
+// overlayScope is a scope of the overlay: its parent scope, its depth and
+// the namespace of the call graph that runs in it, for the records.
+type overlayScope struct {
+	parent    scopeID
+	depth     int32
+	namespace string
+}
+
 // valueOverlay holds the values that the local names of a file bind, as
 // 2048 for bits in bits := 2048. Only the values of arguments read it. A
 // binding in the main assignment graph would change the callee of a call
@@ -52,9 +77,17 @@ const (
 // that callee.
 //
 // Block scope is not modelled. A name of an inner block shares the key of
-// its function, and a name with two writes has two values.
+// its function, and a name with two writes has two values. Known gaps, each
+// one a missing or an outer value: a name that a Python comprehension, a
+// local function or class, a Python def or import declares, a pattern
+// deeper than maxPatternDepth, and a global or nonlocal statement. Past
+// maxOverlayNodes a Go name that may hide an import gives no import value.
 type valueOverlay struct {
 	graph *assignmentGraph
+
+	// scopes are the scopes of the file, by scopeID. A key of the graph is
+	// the scope and the name, as 3//bits.
+	scopes []overlayScope
 
 	// objects hold the properties of the objects that the local names
 	// hold, by the key of the name. A call that passes a name shares the
@@ -72,19 +105,41 @@ type valueOverlay struct {
 	namesFull, objectsFull bool
 }
 
-// overlay returns the overlay of the graph, and makes it on the first use.
-func (cg *CallGraph) overlay() *valueOverlay {
-	if cg.locals == nil {
-		graph := newAssignmentGraph(&cg.truncations, cg.profile.literals)
-		graph.limit, graph.limitKind = maxOverlayNodes, TruncationLocalValues
-		cg.locals = &valueOverlay{graph: graph, saturated: make(map[string]bool)}
+// newValueOverlay makes the overlay of a file, with the file scope.
+func newValueOverlay(cg *CallGraph) *valueOverlay {
+	graph := newAssignmentGraph(&cg.truncations, cg.profile.literals)
+	graph.limit, graph.limitKind = maxOverlayNodes, TruncationLocalValues
+	return &valueOverlay{
+		graph:     graph,
+		scopes:    []overlayScope{{namespace: cg.FileName}},
+		saturated: make(map[string]bool),
 	}
-	return cg.locals
 }
 
-// truncate records TruncationLocalValues at the name.
+// newScope adds a scope below parent, or gives noScope past maxScopeDepth.
+func (o *valueOverlay) newScope(parent scopeID, namespace string) scopeID {
+	if parent == noScope || o.scopes[parent].depth >= maxScopeDepth {
+		return noScope
+	}
+	o.scopes = append(o.scopes, overlayScope{parent: parent, depth: o.scopes[parent].depth + 1, namespace: namespace})
+	return scopeID(len(o.scopes) - 1)
+}
+
+// key returns the key of a name in a scope.
+func (o *valueOverlay) key(scope scopeID, name string) string {
+	return strconv.Itoa(int(scope)) + namespaceSeparator + name
+}
+
+// truncate records TruncationLocalValues. The record names the namespace
+// of the call graph, not the key of the overlay.
 func (o *valueOverlay) truncate(key string, nameNode *sitter.Node) {
-	o.graph.truncations.add(TruncationLocalValues, key, nameNode)
+	namespace := key
+	if id, name, ok := strings.Cut(key, namespaceSeparator); ok {
+		if scope, err := strconv.Atoi(id); err == nil && scope >= 0 && scope < len(o.scopes) {
+			namespace = o.scopes[scope].namespace + namespaceSeparator + name
+		}
+	}
+	o.graph.truncations.add(TruncationLocalValues, namespace, nameNode)
 }
 
 // roomForNames reports that the graph can take the namespaces that it does
@@ -133,19 +188,30 @@ func (o *valueOverlay) bind(key string, nameNode *sitter.Node, value *assignment
 	}
 }
 
-// local finds a local name in the scope chain of currentNamespace.
-func (o *valueOverlay) local(name, currentNamespace string) (*assignmentNode, bool) {
-	if o == nil || o.namesFull {
+// local finds a local name in the scope chain of scope.
+func (o *valueOverlay) local(name string, scope scopeID) (*assignmentNode, bool) {
+	if o == nil || o.namesFull || scope == noScope {
 		return nil, false
 	}
-	return o.graph.lookup(name, currentNamespace)
+	var buffer [128]byte
+	for {
+		key := append(strconv.AppendInt(buffer[:0], int64(scope), 10), namespaceSeparator...)
+		key = append(key, name...)
+		if node, exists := o.graph.Assignments[string(key)]; exists {
+			return node, true
+		}
+		if scope == fileScope {
+			return nil, false
+		}
+		scope = o.scopes[scope].parent
+	}
 }
 
 // localValues returns the values of an expression that is a local name of
 // the overlay: the values of the overlay, or no value for a name with no
 // value that hides an import. It reports false for any other expression,
 // which keeps the values of the assignment graph.
-func (cg *CallGraph) localValues(expression *sitter.Node, treeData []byte, currentNamespace, scope string) ([]*assignmentNode, bool) {
+func (cg *CallGraph) localValues(expression *sitter.Node, treeData []byte, currentNamespace string, scope scopeID) ([]*assignmentNode, bool) {
 	o := cg.locals
 	if o == nil || !cg.profile.localValues || expression == nil || expression.Type() != "identifier" {
 		return nil, false
@@ -171,13 +237,13 @@ func (cg *CallGraph) localValues(expression *sitter.Node, treeData []byte, curre
 // overlay is full and cannot tell. It holds for a language whose overlay
 // gives values only, because an import of JavaScript or Python is a
 // declaration of its own.
-func (cg *CallGraph) hidesImport(name, currentNamespace, scope string) bool {
+func (cg *CallGraph) hidesImport(name, currentNamespace string, scope scopeID) bool {
 	o := cg.locals
 	if o == nil || !cg.profile.localValues {
 		return false
 	}
-	if !o.namesFull {
-		if _, local := o.graph.lookup(name, scope); !local {
+	if !o.namesFull && scope != noScope {
+		if _, local := o.local(name, scope); !local {
 			return false
 		}
 	}
@@ -211,10 +277,16 @@ func (o *valueOverlay) record(key string, nameNode *sitter.Node, value *object) 
 	o.objects[key] = value
 }
 
+// drop declares key and makes it give no object.
+func (o *valueOverlay) drop(key string, nameNode *sitter.Node) {
+	o.declare(key, nameNode)
+	o.saturated[key] = true
+	delete(o.objects, key)
+}
+
 // mergeProperties returns the properties of a and the properties of b, in
 // a new slice. A property of both has the values and the properties of
-// both. It reports that a
-// property has more than maxLocalValues values.
+// both. It reports that a property has more than maxLocalValues values.
 func mergeProperties(a, b []CallArgument) ([]CallArgument, bool) {
 	merged := slices.Clone(a)
 	for _, property := range b {
@@ -269,7 +341,7 @@ func (o *valueOverlay) roomForObject(key string, nameNode *sitter.Node) bool {
 // objectOf returns the object that the nearest local name of the scope
 // chain holds. A declared name that holds no object, as a parameter, hides
 // an object of an outer scope.
-func (o *valueOverlay) objectOf(name, scope string) *object {
+func (o *valueOverlay) objectOf(name string, scope scopeID) *object {
 	if o == nil || o.objectsFull {
 		return nil
 	}
@@ -282,7 +354,7 @@ func (o *valueOverlay) objectOf(name, scope string) *object {
 
 // declareParameters declares the receiver, the parameters and the named
 // results of a function in the scope of its body.
-func (cg *CallGraph) declareParameters(function *sitter.Node, treeData []byte, currentNamespace, scope string) {
+func (cg *CallGraph) declareParameters(function *sitter.Node, treeData []byte, currentNamespace string, scope scopeID) {
 	if !cg.profile.overlayScopes {
 		return
 	}
@@ -297,10 +369,13 @@ func (cg *CallGraph) declareParameters(function *sitter.Node, treeData []byte, c
 // scope or an import of the same name can give a wrong value through it.
 // Any other local name takes no room in the overlay: the scope chain finds
 // nothing for it either way.
-func (cg *CallGraph) declareLocal(name *sitter.Node, treeData []byte, currentNamespace, scope string) {
+func (cg *CallGraph) declareLocal(name *sitter.Node, treeData []byte, currentNamespace string, scope scopeID) {
+	if scope == noScope {
+		return
+	}
 	text := name.Content(treeData)
 	if _, outer := cg.locals.local(text, scope); outer || cg.profile.localValues && cg.importName(text, currentNamespace) {
-		cg.overlay().declare(scope+namespaceSeparator+text, name)
+		cg.locals.declare(cg.locals.key(scope, text), name)
 	}
 }
 
@@ -337,6 +412,7 @@ func declaredNames(node *sitter.Node) []*sitter.Node {
 			walk(node.ChildByFieldName("name"), depth+1)
 		case "typed_parameter", "rest_pattern", "list_splat_pattern", "dictionary_splat_pattern":
 			walk(node.NamedChild(0), depth+1)
+		// A tuple and a list are the target of a Python with ... as (a, b).
 		case "parameter_list", "formal_parameters", "parameters", "lambda_parameters", "object_pattern", "array_pattern",
 			"tuple_pattern", "list_pattern", "pattern_list", "as_pattern_target", "tuple", "list":
 			for _, child := range ts.NamedChildren(node) {

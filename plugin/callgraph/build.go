@@ -66,6 +66,9 @@ func (cg *CallGraph) build(ctx context.Context, root *sitter.Node, imports []*as
 
 	cg.addRootNode(root)
 	cg.addImports(imports)
+	if cg.profile.overlayScopes {
+		cg.locals = newValueOverlay(cg)
+	}
 	if bind := cg.profile.bindFileValues; bind != nil {
 		bind(root, source, cg)
 	}

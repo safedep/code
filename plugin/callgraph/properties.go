@@ -21,6 +21,24 @@ type object struct {
 	// nested is the object one level less deep, made on the first use, so
 	// that an object can sit under a property within maxPropertyDepth.
 	nested *object
+
+	// index maps the name of a property to its place once the object has
+	// indexedProperties of them, so that a spread of a large object does
+	// not compare each pair of names.
+	index map[string]int
+}
+
+const indexedProperties = 16
+
+// place returns the place of the property with the name, or -1.
+func (o *object) place(name string) int {
+	if o.index != nil {
+		if i, found := o.index[name]; found {
+			return i
+		}
+		return -1
+	}
+	return slices.IndexFunc(o.properties, func(p CallArgument) bool { return p.Name == name })
 }
 
 func newObject() *object {
@@ -43,7 +61,7 @@ func objectOfProperties(properties []CallArgument) *object {
 // key wins in JavaScript and Python. A property that does not fit in
 // maxObjectProperties keeps no properties of its own, or is dropped.
 func (o *object) set(property CallArgument) {
-	i := slices.IndexFunc(o.properties, func(p CallArgument) bool { return p.Name == property.Name })
+	i := o.place(property.Name)
 	count := o.count
 	if i >= 0 {
 		count -= 1 + countOf(o.properties[i].Properties)
@@ -59,6 +77,15 @@ func (o *object) set(property CallArgument) {
 		o.properties[i] = property
 	} else {
 		o.properties = append(o.properties, property)
+		switch {
+		case o.index != nil:
+			o.index[property.Name] = len(o.properties) - 1
+		case len(o.properties) == indexedProperties:
+			o.index = make(map[string]int, 2*indexedProperties)
+			for j, p := range o.properties {
+				o.index[p.Name] = j
+			}
+		}
 	}
 	o.count = count + cost
 	o.depth = max(o.depth, 1+depthOf(property.Properties))
@@ -129,7 +156,7 @@ func objectLiteralProcessor(node *sitter.Node, treeData []byte, currentNamespace
 		return result
 	}
 	shape := callGraph.profile.objects[node.Type()]
-	scope := callGraph.scopeOf(metadata)
+	scope := metadata.scope
 	o := newObject()
 
 	processChildrenWith(node, treeData, currentNamespace, callGraph, metadata, func(member *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
@@ -181,7 +208,7 @@ func nestedProperties(o *object) []CallArgument {
 // shorthandProperty makes the property of a shorthand, as modulusLength in
 // { modulusLength }, from the binding of the name. A name with no binding
 // gives a property with no value, and adds no node.
-func (cg *CallGraph) shorthandProperty(shorthand *sitter.Node, treeData []byte, currentNamespace, scope string) CallArgument {
+func (cg *CallGraph) shorthandProperty(shorthand *sitter.Node, treeData []byte, currentNamespace string, scope scopeID) CallArgument {
 	name := shorthand.Content(treeData)
 	property := CallArgument{Name: name, Values: []ArgumentValue{}}
 	if binding, ok := searchSymbolInScopeChain(name, currentNamespace, cg); ok {
@@ -193,7 +220,7 @@ func (cg *CallGraph) shorthandProperty(shorthand *sitter.Node, treeData []byte, 
 
 // objectOf returns the object of an expression and the result of its
 // processor: an object literal, or the object that a local name holds.
-func (cg *CallGraph) objectOf(expression *sitter.Node, result processorResult, treeData []byte, scope string) *object {
+func (cg *CallGraph) objectOf(expression *sitter.Node, result processorResult, treeData []byte, scope scopeID) *object {
 	if result.object != nil {
 		return result.object
 	}
@@ -219,32 +246,77 @@ func (cg *CallGraph) attach(o *object, argument *sitter.Node, currentNamespace s
 	return o.properties
 }
 
+// declarationMode tells how a declaration or an assignment writes a name.
+type declarationMode int
+
+const (
+	// assigns writes the key of the name that the scope chain holds, as
+	// cfg = {} in JavaScript, which can write a let of an outer function.
+	assigns declarationMode = iota
+	// declaresLocal writes the key of the current scope, as an assignment
+	// of Python. A second write merges.
+	declaresLocal
+	// declaresBlock is a const of JavaScript, and declaresRebindable a let
+	// or a var. A let or a var always declares its name, so that a callback
+	// can write it. A second declaration of a name in one function scope
+	// is a declaration of another block: the name gives no object.
+	declaresBlock
+	declaresRebindable
+)
+
+// declarationModeOf returns the mode of a variable declarator.
+func declarationModeOf(declarator *sitter.Node) declarationMode {
+	parent := declarator.Parent()
+	switch {
+	case parent == nil:
+		return declaresBlock
+	case parent.Type() == "variable_declaration", hasToken(parent, "let"):
+		return declaresRebindable
+	}
+	return declaresBlock
+}
+
 // recordProperties records the object of the value of a declaration or an
 // assignment under the name, so that an argument that is the name reads
 // it. Each other name of the left side, as in a destructuring or a tuple,
-// is declared, so that it hides an object of an outer scope. A declaration
-// writes the key of its scope. An assignment that does not declare writes
-// the key of the name that the scope chain holds.
-func (cg *CallGraph) recordProperties(left, value *sitter.Node, result processorResult, treeData []byte, currentNamespace, scope string, declares bool) {
-	if left == nil || !cg.profile.overlayScopes {
+// is declared, so that it hides an object of an outer scope.
+func (cg *CallGraph) recordProperties(left, value *sitter.Node, result processorResult, treeData []byte, currentNamespace string, scope scopeID, mode declarationMode) {
+	if left == nil || cg.locals == nil || scope == noScope {
 		return
 	}
 	o := cg.objectOf(value, result, treeData, scope)
-	if left.Type() != "identifier" || o == nil {
-		if declares {
+	if left.Type() != "identifier" {
+		if mode != assigns {
 			for _, name := range declaredNames(left) {
 				cg.declareLocal(name, treeData, currentNamespace, scope)
 			}
 		}
 		return
 	}
-	key := scope + namespaceSeparator + left.Content(treeData)
-	if !declares {
-		if existing, ok := cg.locals.local(left.Content(treeData), scope); ok {
+	name := left.Content(treeData)
+	key := cg.locals.key(scope, name)
+	switch mode {
+	case assigns:
+		if existing, ok := cg.locals.local(name, scope); ok {
 			key = existing.Namespace
 		}
+	case declaresBlock, declaresRebindable:
+		if _, declared := cg.locals.graph.Assignments[key]; declared {
+			cg.locals.drop(key, left)
+			return
+		}
+		if mode == declaresRebindable && o == nil {
+			cg.locals.declare(key, left)
+			return
+		}
 	}
-	cg.overlay().record(key, left, o)
+	if o == nil {
+		if mode != assigns {
+			cg.declareLocal(left, treeData, currentNamespace, scope)
+		}
+		return
+	}
+	cg.locals.record(key, left, o)
 }
 
 // propertyName returns the name of a property key: the runtime name of a
