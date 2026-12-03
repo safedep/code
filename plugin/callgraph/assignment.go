@@ -52,7 +52,12 @@ func newAssignmentGraph(truncations *truncations, literals map[string]bool) *ass
 	}
 }
 
+// argumentOf makes the argument of the values. Past maxArgumentValues the
+// argument has no value.
 func (ag *assignmentGraph) argumentOf(nodes []*assignmentNode) CallArgument {
+	if len(nodes) > maxArgumentValues {
+		return CallArgument{Values: []ArgumentValue{}}
+	}
 	values := make([]ArgumentValue, len(nodes))
 	for i, node := range nodes {
 		values[i] = ArgumentValue{Namespace: node.Namespace, Literal: ag.literals[node.kind]}

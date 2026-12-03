@@ -22,14 +22,23 @@ const (
 	TruncationPolymorphic     TruncationKind = "polymorphic"
 	TruncationDFSResults      TruncationKind = "dfs-results"
 	TruncationDeadline        TruncationKind = "deadline"
-	// TruncationLocalValues is the limit of the values of Go local names.
-	// Only argument values read them, so the edges stay whole.
+	// TruncationLocalValues is a limit of the overlay of the values of
+	// local names and objects. Only argument values read the overlay, so
+	// the edges stay whole.
 	TruncationLocalValues TruncationKind = "local-values"
 )
 
+// KeepsEdges reports that a limit of the kind leaves the edges and the
+// unresolved records whole: only argument values are partial after it. An
+// index of the edges can skip such a record.
+func (k TruncationKind) KeepsEdges() bool {
+	return k == TruncationLocalValues
+}
+
 // Truncation records the first place where the build of a file hit one kind
 // of limit. A graph keeps only the first hit of each kind, so a later hit of
-// the same kind in the file has no record. The graph is partial after it.
+// the same kind in the file has no record. The graph is partial after it,
+// unless the kind keeps the edges.
 // Line is 1-based, and 0 when no node marks the place.
 type Truncation struct {
 	Kind      TruncationKind

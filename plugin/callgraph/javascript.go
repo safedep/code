@@ -31,7 +31,8 @@ func ecmascriptProfile(code, signatureFallback core.LanguageCode) languageProfil
 		literals: map[string]bool{
 			"false": true, "null": true, "number": true, "string": true, "true": true, "undefined": true,
 		},
-		collections: map[string]bool{"array": true},
+		collections:       map[string]bool{"array": true},
+		declareParameters: hideOuterObjects,
 		objects: map[string]objectShape{
 			"object": {
 				pair: "pair", key: named("key"), value: named("value"),

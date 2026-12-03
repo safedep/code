@@ -23,15 +23,17 @@ var goProfile = languageProfile{
 		"composite_literal":          skipResultsProcessor,
 		"const_spec":                 goBindingProcessor,
 		"func_literal":               goFuncLiteralProcessor,
-		"function_declaration":       goFunctionDeclarationProcessor,
+		"function_declaration":       functionDefinitionProcessor,
 		"method_declaration":         goMethodDeclarationProcessor,
 		"range_clause":               goBindingProcessor,
+		"receive_statement":          goBindingProcessor,
 		"selector_expression":        goSelectorProcessor,
 		"short_var_declaration":      goBindingProcessor,
 		"slice_expression":           skipResultsProcessor,
 		"type_arguments":             skippedProcessor,
 		"type_conversion_expression": goTypeConversionProcessor,
 		"type_identifier":            skippedProcessor,
+		"type_switch_statement":      goBindingProcessor,
 		"var_spec":                   goBindingProcessor,
 	},
 	literals: map[string]bool{
@@ -53,10 +55,11 @@ var goProfile = languageProfile{
 	members: map[string]memberShape{
 		"selector_expression": {object: named("operand"), name: named("field")},
 	},
-	argumentList:     "argument_list",
-	functionLiterals: map[string]bool{"func_literal": true},
-	valueRoots:       map[string]bool{"call_expression": true, "composite_literal": true, "unary_expression": true, "type_assertion_expression": true},
-	bindFileValues:   goBindFileValues,
+	argumentList:      "argument_list",
+	functionLiterals:  map[string]bool{"func_literal": true},
+	valueRoots:        map[string]bool{"call_expression": true, "composite_literal": true, "unary_expression": true, "type_assertion_expression": true},
+	bindFileValues:    goBindFileValues,
+	declareParameters: goDeclareParameters,
 }
 
 // goBinding is a declaration or an assignment of local names, as
@@ -81,16 +84,20 @@ func goBindingOf(node *sitter.Node) (goBinding, bool) {
 			return goBinding{}, false
 		}
 		return goBinding{names: ts.NamedChildren(node.ChildByFieldName("left")), values: node.ChildByFieldName("right")}, true
-	case "range_clause":
+	case "range_clause", "receive_statement":
 		if !hasToken(node, ":=") {
 			return goBinding{}, false
 		}
 		return goBinding{names: ts.NamedChildren(node.ChildByFieldName("left")), declares: true}, true
+	case "type_switch_statement":
+		return goBinding{names: ts.NamedChildren(node.ChildByFieldName("alias")), declares: true}, true
 	case "var_spec", "const_spec":
+		// The grammar gives the field name to the commas between the names
+		// of a const_spec too.
 		binding := goBinding{values: node.ChildByFieldName("value"), declares: true}
 		for i := range int(node.ChildCount()) {
-			if node.FieldNameForChild(i) == "name" {
-				binding.names = append(binding.names, node.Child(i))
+			if child := node.Child(i); node.FieldNameForChild(i) == "name" && child.Type() == "identifier" {
+				binding.names = append(binding.names, child)
 			}
 		}
 		return binding, true
@@ -106,7 +113,7 @@ func (b goBinding) key(name *sitter.Node, treeData []byte, currentNamespace stri
 	}
 	text := name.Content(treeData)
 	if !b.declares {
-		if existing, ok := callGraph.locals.lookup(text, currentNamespace); ok {
+		if existing, ok := callGraph.locals.local(text, currentNamespace); ok {
 			return existing.Namespace, true
 		}
 	}
@@ -128,44 +135,67 @@ func goBindingProcessor(node *sitter.Node, treeData []byte, currentNamespace str
 		return processChildren(node, treeData, currentNamespace, callGraph, metadata)
 	}
 
-	var values [][]*assignmentNode
-	collect := func(element *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
-		result := processNode(element, treeData, currentNamespace, callGraph, metadata)
-		if element.IsNamed() && !callGraph.profile.ignored[element.Type()] {
-			values = append(values, callGraph.valuesOf(element, result, treeData, currentNamespace))
-		}
+	// A binding with no values, as the name of a type switch, declares its
+	// names before the cases that it holds.
+	if binding.values == nil {
+		binding.declare(treeData, currentNamespace, callGraph)
+		return processChildren(node, treeData, currentNamespace, callGraph, metadata)
+	}
+
+	walk := goBindingWalk{binding: binding}
+	result := processChildrenWith(node, treeData, currentNamespace, callGraph, metadata, walk.child)
+	if binding.declares {
+		binding.declare(treeData, currentNamespace, callGraph)
+	}
+	if len(walk.values) != len(binding.names) {
 		return result
 	}
-	result := processChildrenWith(node, treeData, currentNamespace, callGraph, metadata, func(child *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
-		if binding.values == nil || !child.Equal(binding.values) {
-			return processNode(child, treeData, currentNamespace, callGraph, metadata)
-		}
-		return processChildrenWith(child, treeData, currentNamespace, callGraph, metadata, collect)
-	})
-
 	for i, name := range binding.names {
-		key, ok := binding.key(name, treeData, currentNamespace, callGraph)
-		if !ok {
-			continue
-		}
-		overlay := callGraph.overlay()
-		if binding.declares {
-			overlay.declare(key, name)
-		}
-		if len(values) != len(binding.names) {
-			continue
-		}
-		for _, value := range values[i] {
-			overlay.bind(key, name, value)
+		if key, ok := binding.key(name, treeData, currentNamespace, callGraph); ok {
+			for _, value := range walk.values[i] {
+				callGraph.overlay().bind(key, name, value)
+			}
 		}
 	}
 	return result
 }
 
-// goBindFileValues binds the top-level constants and variables whose value
-// is a literal or a name of an import, as keyBits in const keyBits = 2048.
-// A function that uses a name before its declaration then reads it. The
-// walk binds the same values again, with no effect.
+// declare declares each name of the binding with no value.
+func (b goBinding) declare(treeData []byte, currentNamespace string, callGraph *CallGraph) {
+	for _, name := range b.names {
+		if key, ok := b.key(name, treeData, currentNamespace, callGraph); ok {
+			callGraph.overlay().declare(key, name)
+		}
+	}
+}
+
+// goBindingWalk processes the children of a binding as processChildren
+// does, and keeps the values of each element of its list of values.
+type goBindingWalk struct {
+	binding goBinding
+	values  [][]*assignmentNode
+}
+
+func (w *goBindingWalk) child(child *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
+	if w.binding.values == nil || !child.Equal(w.binding.values) {
+		return processNode(child, treeData, currentNamespace, callGraph, metadata)
+	}
+	return processChildrenWith(child, treeData, currentNamespace, callGraph, metadata, w.element)
+}
+
+func (w *goBindingWalk) element(element *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
+	result := processNode(element, treeData, currentNamespace, callGraph, metadata)
+	if element.IsNamed() && !callGraph.profile.ignored[element.Type()] {
+		w.values = append(w.values, callGraph.valuesOf(element, result, treeData, currentNamespace))
+	}
+	return result
+}
+
+// goBindFileValues declares the top-level constants and variables, and
+// binds those whose value is a literal or a name of an import, as keyBits
+// in const keyBits = 2048. A function that uses a name before its
+// declaration then reads it, and a parameter of the same name hides it.
+// The walk binds the same values again, with no effect.
 func goBindFileValues(root *sitter.Node, treeData []byte, callGraph *CallGraph) {
 	for _, declaration := range ts.NamedChildren(root) {
 		switch declaration.Type() {
@@ -182,16 +212,20 @@ func goBindFileSpecs(declaration *sitter.Node, treeData []byte, callGraph *CallG
 			continue
 		}
 		binding, ok := goBindingOf(spec)
-		if !ok || binding.values == nil {
+		if !ok {
 			continue
 		}
-		values := ts.NamedChildren(binding.values)
-		if len(values) != len(binding.names) {
-			continue
+		var values []*sitter.Node
+		if binding.values != nil {
+			values = ts.NamedChildren(binding.values)
 		}
 		for i, name := range binding.names {
 			key, ok := binding.key(name, treeData, callGraph.FileName, callGraph)
 			if !ok {
+				continue
+			}
+			callGraph.overlay().declare(key, name)
+			if len(values) != len(binding.names) {
 				continue
 			}
 			for _, value := range goStaticValues(values[i], treeData, callGraph) {
@@ -269,7 +303,6 @@ func goCallExpressionProcessor(callNode *sitter.Node, treeData []byte, currentNa
 		if callGraph.profile.functionLiterals[function.Type()] {
 			// The body of an immediately called function runs in the caller, as
 			// in go func() { work() }()
-			goDeclareParameters(function, treeData, currentNamespace, callGraph)
 			processFunctionBody(function, treeData, currentNamespace, callGraph, metadata)
 			break
 		}
@@ -540,53 +573,46 @@ func goMethodDeclarationProcessor(methodDefNode *sitter.Node, treeData []byte, c
 	}
 
 	callGraph.addDefinition(methodNamespace, methodDefNode)
-	goDeclareParameters(methodDefNode, treeData, methodNamespace, callGraph)
 	return processFunctionBody(methodDefNode, treeData, methodNamespace, callGraph, metadata)
-}
-
-// goFunctionDeclarationProcessor declares the parameters of a function and
-// processes it as functionDefinitionProcessor does.
-func goFunctionDeclarationProcessor(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
-	if node == nil {
-		return newProcessorResult()
-	}
-	if name := node.ChildByFieldName("name"); name != nil {
-		goDeclareParameters(node, treeData, currentNamespace+namespaceSeparator+name.Content(treeData), callGraph)
-	}
-	return functionDefinitionProcessor(node, treeData, currentNamespace, callGraph, metadata)
 }
 
 // goFuncLiteralProcessor declares the parameters of a function literal in
 // the current namespace, where its body runs, and processes it with no
-// value, as a composite literal.
+// value, as a composite literal. A literal at the top level of the file
+// declares nothing, so that its parameter does not hide a name for the
+// whole file.
 func goFuncLiteralProcessor(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
 	if node == nil {
 		return newProcessorResult()
 	}
-	goDeclareParameters(node, treeData, currentNamespace, callGraph)
+	if currentNamespace != callGraph.FileName {
+		goDeclareParameters(node, treeData, currentNamespace, callGraph)
+	}
 	return skipResultsProcessor(node, treeData, currentNamespace, callGraph, metadata)
 }
 
-// goDeclareParameters declares the receiver and the parameters of a
-// function in namespace, with no value, when the name is also the name of
-// an import. Only such a parameter changes a value, so the other ones take
-// no room in the overlay. A parameter of a function literal belongs to the
-// function that holds the literal, so it hides the import in all of that
-// function. This is a known uncovered case.
+// goDeclareParameters declares the receiver, the parameters and the named
+// results of a function in namespace, with no value, when the name is the
+// name of an import or of a name that the overlay holds. Only such a
+// parameter changes a value, so the other ones take no room in the
+// overlay. A parameter of a function literal belongs to the function that
+// holds the literal, so it hides the name in all of that function. This is
+// a known uncovered case.
 func goDeclareParameters(function *sitter.Node, treeData []byte, namespace string, callGraph *CallGraph) {
-	for _, field := range []string{"receiver", "parameters"} {
+	for _, field := range []string{"receiver", "parameters", "result"} {
 		list := function.ChildByFieldName(field)
-		if list == nil {
+		if list == nil || list.Type() != "parameter_list" {
 			continue
 		}
 		for _, parameter := range ts.NamedChildren(list) {
 			for i := range int(parameter.ChildCount()) {
-				if parameter.FieldNameForChild(i) != "name" {
+				name := parameter.Child(i)
+				if parameter.FieldNameForChild(i) != "name" || name.Type() != "identifier" {
 					continue
 				}
-				name := parameter.Child(i)
-				if binding, ok := searchSymbolInScopeChain(name.Content(treeData), namespace, callGraph); ok && callGraph.imported(binding.Namespace) {
-					callGraph.overlay().declare(namespace+namespaceSeparator+name.Content(treeData), name)
+				text := name.Content(treeData)
+				if _, local := callGraph.locals.local(text, namespace); local || callGraph.importName(text, namespace) {
+					callGraph.overlay().declare(namespace+namespaceSeparator+text, name)
 				}
 			}
 		}

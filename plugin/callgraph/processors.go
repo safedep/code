@@ -394,39 +394,36 @@ func resolveCallArguments(argumentsListNode *sitter.Node, treeData []byte, curre
 }
 
 // valuesOf returns the terminal values of an expression and the result of
-// its processor. A local name that the overlay binds gives the values of
-// the overlay, and none when it has no value and hides an import.
+// its processor. A local name that the overlay holds gives the values of
+// the overlay. The operands of an expression are its values, as 5 and
+// time//Second for 5 * time.Second, or 1 and 10 for 1 << (10 * (iota + 1)).
 func (cg *CallGraph) valuesOf(expression *sitter.Node, result processorResult, treeData []byte, currentNamespace string) []*assignmentNode {
 	expression = cg.unwrap(expression)
-	if values, ok := cg.locals.valuesOf(expression, treeData, currentNamespace); ok {
+	if values, ok := cg.localValues(expression, treeData, currentNamespace); ok {
 		return values
 	}
 	values := []*assignmentNode{}
-	if expression != nil && expression.Type() == "identifier" && cg.hidesImport(expression.Content(treeData), currentNamespace) {
-		return values
-	}
 	for _, node := range result.ImmediateAssignments {
 		values = append(values, cg.assignmentGraph.terminals(node)...)
 	}
 	return values
 }
 
-// searchSymbolInScopeChain finds symbol in the current namespace and then in
-// each parent namespace, as a//b//c//x, then a//b//x, a//x and x. It looks
-// in the assignment graph, because the assignment graph also holds the
-// imported names.
+// searchSymbolInScopeChain finds symbol in the scope chain of the
+// assignment graph, because the assignment graph also holds the imported
+// names.
 func searchSymbolInScopeChain(symbol string, currentNamespace string, callGraph *CallGraph) (*assignmentNode, bool) {
 	return callGraph.assignmentGraph.lookup(symbol, currentNamespace)
 }
 
-// lookup finds symbol in the scope chain of currentNamespace, as
-// searchSymbolInScopeChain does.
+// lookup finds symbol in the scope chain of currentNamespace.
 func (ag *assignmentGraph) lookup(symbol string, currentNamespace string) (*assignmentNode, bool) {
 	return lookupScope(ag.Assignments, symbol, currentNamespace)
 }
 
 // lookupScope finds symbol in the scope chain of currentNamespace in a map
-// keyed by namespace.
+// keyed by namespace: in the current namespace and then in each parent
+// namespace, as a//b//c//x, then a//b//x, a//x and x.
 func lookupScope[T any](keys map[string]T, symbol string, currentNamespace string) (T, bool) {
 	if symbol == "" {
 		var none T
@@ -521,7 +518,9 @@ func processFunctionBody(function *sitter.Node, treeData []byte, namespace strin
 		return newProcessorResult()
 	}
 
-	callGraph.hideOuterObjects(function, treeData, namespace)
+	if declare := callGraph.profile.declareParameters; declare != nil {
+		declare(function, treeData, namespace, callGraph)
+	}
 	metadata.insideFunction = true
 	metadata.insideClass = false
 	return processNode(body, treeData, namespace, callGraph, metadata)

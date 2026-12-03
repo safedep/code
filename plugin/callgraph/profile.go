@@ -110,6 +110,10 @@ type languageProfile struct {
 	// whose members are properties of an argument.
 	objects map[string]objectShape
 
+	// declareParameters runs before the body of a function, with the
+	// namespace of the body. It can be nil.
+	declareParameters func(function *sitter.Node, treeData []byte, namespace string, callGraph *CallGraph)
+
 	// bindFileValues binds the names that the top level of a file sets,
 	// before the walk, so that a use before the declaration reads them. It
 	// can be nil.

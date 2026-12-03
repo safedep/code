@@ -476,6 +476,17 @@ func TestGoLocalNameGivesItsValue(t *testing.T) {
 		{name: "cycle", body: "func main() {\n\tx := y\n\ty := x\n\trsa.GenerateKey(rand.Reader, x)\n}\n", callee: "rsa//GenerateKey", index: 1, want: value("a.go//main//y")},
 		{name: "method", body: "type G struct{}\n\nfunc (g G) gen() {\n\tbits := 2048\n\trsa.GenerateKey(rand.Reader, bits)\n}\n", callee: "rsa//GenerateKey", index: 1, want: literal("2048")},
 		{name: "name of another function", body: "func a() {\n\tbits := 1024\n\t_ = bits\n}\n\nfunc b(bits int) {\n\trsa.GenerateKey(rand.Reader, bits)\n}\n", callee: "rsa//GenerateKey", index: 1, want: value("a.go//b//bits")},
+		{name: "parameter hides a file constant", body: "const bits = 2048\n\nfunc param(bits int) {\n\trsa.GenerateKey(rand.Reader, bits)\n}\n", callee: "rsa//GenerateKey", index: 1, want: value("a.go//bits")},
+		{name: "write to a parameter stays in its function", body: "const bits = 2048\n\nfunc param(bits int) {\n\tbits = 5\n}\n\nfunc main() {\n\trsa.GenerateKey(rand.Reader, bits)\n}\n", callee: "rsa//GenerateKey", index: 1, want: literal("2048")},
+		{name: "named result hides a file constant", body: "const bits = 2048\n\nfunc gen() (bits int) {\n\trsa.GenerateKey(rand.Reader, bits)\n\treturn\n}\n", callee: "rsa//GenerateKey", index: 1, want: value("a.go//bits")},
+		{name: "parameter of a called literal hides a file constant", body: "const bits = 2048\n\nfunc main() {\n\tgo func(bits int) { rsa.GenerateKey(rand.Reader, bits) }(1)\n}\n", callee: "rsa//GenerateKey", index: 1, want: value("a.go//bits")},
+		{name: "type switch name hides a file variable", body: "var key = 2048\n\nfunc f(x any) {\n\tswitch key := x.(type) {\n\tdefault:\n\t\trsa.GenerateKey(rand.Reader, key)\n\t}\n}\n", callee: "rsa//GenerateKey", index: 1, want: value("a.go//key")},
+		{name: "receive name hides a file variable", body: "var v = 2048\n\nfunc f(ch chan int) {\n\tselect {\n\tcase v := <-ch:\n\t\trsa.GenerateKey(rand.Reader, v)\n\t}\n}\n", callee: "rsa//GenerateKey", index: 1, want: value("a.go//v")},
+		{name: "constant spec with two names", body: "const X, Y = 1024, \"y\"\n\nfunc main() {\n\trsa.GenerateKey(rand.Reader, X)\n}\n", callee: "rsa//GenerateKey", index: 1, want: literal("1024")},
+		{name: "write that reads the name", body: "func main() {\n\tn := 1024\n\tn = n * 2\n\trsa.GenerateKey(rand.Reader, n)\n}\n", callee: "rsa//GenerateKey", index: 1, want: []ArgumentValue{literalValue("1024"), literalValue("2")}},
+		{name: "copy before a later write", body: "func main() {\n\tn := 1024\n\tn = n * 2\n\tm := n\n\tn = 7\n\trsa.GenerateKey(rand.Reader, m)\n}\n", callee: "rsa//GenerateKey", index: 1, want: []ArgumentValue{literalValue("1024"), literalValue("2")}},
+		{name: "swap", body: "func main() {\n\ta := 1\n\tb := 2\n\ta, b = b, a\n\trsa.GenerateKey(rand.Reader, a)\n}\n", callee: "rsa//GenerateKey", index: 1, want: []ArgumentValue{literalValue("1"), literalValue("2")}},
+		{name: "call and literal in one declaration", body: "func main() {\n\tc, b := elliptic.P256(), 2048\n\tecdsa.GenerateKey(c, b)\n}\n", callee: "ecdsa//GenerateKey", index: 0, want: value("crypto//elliptic//P256")},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -505,11 +516,64 @@ func TestGoLocalValuesStopAtTheirLimit(t *testing.T) {
 
 	cg := buildAndClose(t, goLanguage(t), "big.go", source.String())
 
-	assert.Equal(t, []TruncationKind{TruncationLocalValues}, truncationKinds(cg))
+	require.Equal(t, []TruncationKind{TruncationLocalValues}, truncationKinds(cg))
+	assert.Positive(t, cg.Truncations()[0].Line)
+	assert.True(t, strings.HasPrefix(cg.Truncations()[0].Namespace, "big.go//main//x"), cg.Truncations()[0].Namespace)
 	args := argumentsOf(t, cg, "fmt//Println")
 	require.Len(t, args, 2)
-	assert.Equal(t, []ArgumentValue{literalValue("0")}, args[0].Values)
+	assert.Equal(t, []ArgumentValue{{Namespace: "big.go//main//x0"}}, args[0].Values, "past the limit the overlay gives no value")
 	assert.Equal(t, []ArgumentValue{{Namespace: "big.go//main//x29999"}}, args[1].Values, "a name past the limit keeps the value of today")
+}
+
+func TestGoOverlayPastItsLimitGivesNoWrongValue(t *testing.T) {
+	var source strings.Builder
+	source.WriteString("package main\n\nimport (\n\t\"crypto/rand\"\n\t\"fmt\"\n)\n\nconst bits = 2048\n\nfunc main() {\n")
+	for i := range 21000 {
+		fmt.Fprintf(&source, "\tx%d := %d\n", i, i)
+	}
+	source.WriteString("}\n\nfunc g(rand cfg) {\n\tbits := 1024\n\tfmt.Println(bits, rand.Reader)\n}\n")
+
+	cg := buildAndClose(t, goLanguage(t), "big.go", source.String())
+
+	args := argumentsOf(t, cg, "fmt//Println")
+	require.Len(t, args, 2)
+	assert.Equal(t, []ArgumentValue{{Namespace: "big.go//bits"}}, args[0].Values)
+	assert.Empty(t, args[1].Values, "a name that may hide an import gives no import value")
+}
+
+func TestGoValuesOfANameStopAtTheirCap(t *testing.T) {
+	var source strings.Builder
+	source.WriteString("package main\n\nimport \"fmt\"\n\nfunc main() {\n\tx := 0\n")
+	for i := range maxLocalValues + 4 {
+		fmt.Fprintf(&source, "\tx = %d\n", i+1)
+	}
+	source.WriteString("\tfmt.Println(x)\n}\n")
+
+	cg := buildAndClose(t, goLanguage(t), "a.go", source.String())
+
+	assert.Empty(t, cg.Truncations(), "the limit of the model records nothing")
+	assert.Equal(t, []ArgumentValue{{Namespace: "a.go//main//x"}}, argumentsOf(t, cg, "fmt//Println")[0].Values, "a name with too many values gives the value of today")
+}
+
+func TestArgumentWithTooManyValuesGivesNone(t *testing.T) {
+	var source strings.Builder
+	source.WriteString("x = 0\n")
+	for i := range maxArgumentValues + 4 {
+		fmt.Fprintf(&source, "x = %d\n", i+1)
+	}
+	source.WriteString("print(x)\n")
+
+	cg := buildAndClose(t, pythonLanguage(t), "a.py", source.String())
+
+	assert.Empty(t, argumentsOf(t, cg, "print")[0].Values)
+	assert.Empty(t, cg.Truncations(), "the limit of the model records nothing")
+}
+
+func TestTruncationKindKeepsEdges(t *testing.T) {
+	for _, kind := range []TruncationKind{TruncationNodes, TruncationAssignmentNodes, TruncationDepth, TruncationMemberDepth, TruncationAttributeDepth, TruncationPolymorphic, TruncationDFSResults, TruncationDeadline} {
+		assert.False(t, kind.KeepsEdges(), kind)
+	}
+	assert.True(t, TruncationLocalValues.KeepsEdges())
 }
 
 func TestGoLocalThatHidesAnImportGivesNoImportValue(t *testing.T) {
@@ -527,6 +591,7 @@ func TestGoLocalThatHidesAnImportGivesNoImportValue(t *testing.T) {
 		{name: "parameter of a function literal", body: "func f() {\n\tg(func(rand cfg) { fmt.Println(rand.Reader) })\n}\n", want: []ArgumentValue{}},
 		{name: "call of a parameter", body: "func f(rand func() int) {\n\tfmt.Println(rand())\n}\n", want: []ArgumentValue{}},
 		{name: "local with a value", body: "func f() {\n\trand := 5\n\tfmt.Println(rand)\n}\n", want: []ArgumentValue{literalValue("5")}},
+		{name: "file-level function literal", body: "var h = func(rand cfg) {}\n\nfunc f() {\n\tfmt.Println(rand.Reader)\n}\n", want: []ArgumentValue{{Namespace: "crypto//rand//Reader"}}},
 		{name: "use before the local", body: "func f() {\n\tfmt.Println(rand.Reader)\n\trand := 1\n\t_ = rand\n}\n", want: []ArgumentValue{{Namespace: "crypto//rand//Reader"}}},
 	}
 	for _, tc := range cases {
@@ -745,8 +810,10 @@ func TestObjectsOfAFileStopAtTheirLimit(t *testing.T) {
 
 	cg := buildAndClose(t, javascriptLanguage(t), "a.js", source.String())
 
-	assert.Equal(t, []TruncationKind{TruncationLocalValues}, truncationKinds(cg))
-	assert.Equal(t, []CallArgument{property("a", literalValue("0"))}, argumentsOf(t, cg, "f")[0].Properties)
+	require.Equal(t, []TruncationKind{TruncationLocalValues}, truncationKinds(cg))
+	assert.Equal(t, fmt.Sprintf("a.js//o%d", maxOverlayObjects), cg.Truncations()[0].Namespace)
+	assert.Positive(t, cg.Truncations()[0].Line)
+	assert.Nil(t, argumentsOf(t, cg, "f")[0].Properties, "past the limit the overlay gives no object")
 	assert.Nil(t, argumentsOf(t, cg, "g")[0].Properties)
 }
 
@@ -803,4 +870,18 @@ func TestParameterHidesAnOuterObject(t *testing.T) {
 
 	cg := buildAndClose(t, javascriptLanguage(t), "a.js", "const o = { a: 1 };\nfunction g(p) {\n  f(o);\n}\n")
 	assert.Equal(t, []CallArgument{property("a", literalValue("1"))}, argumentsOf(t, cg, "f")[0].Properties, "another parameter hides nothing")
+}
+
+func TestObjectWithTooManyValuesGivesNoProperty(t *testing.T) {
+	var source strings.Builder
+	source.WriteString("let o = { a: 0, b: 1 };\n")
+	for i := range maxLocalValues + 4 {
+		fmt.Fprintf(&source, "o = { a: %d };\n", i+1)
+	}
+	source.WriteString("f(o);\n")
+
+	cg := buildAndClose(t, javascriptLanguage(t), "a.js", source.String())
+
+	assert.Nil(t, argumentsOf(t, cg, "f")[0].Properties)
+	assert.Empty(t, cg.Truncations(), "the limit of the model records nothing")
 }

@@ -33,6 +33,7 @@ type CallArgument struct {
 
 	// Values are the terminal values that the argument resolves to. An
 	// argument can resolve to more than one value, as a after a = 1 and a = 2.
+	// Empty Values mean that the value is not known.
 	Values []ArgumentValue
 
 	// Properties are the members of an object literal or a dictionary that
