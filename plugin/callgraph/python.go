@@ -3,7 +3,6 @@ package callgraph
 import (
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/safedep/code/core"
 	"github.com/safedep/code/langcode"
@@ -241,11 +240,7 @@ func functionCallProcessor(functionCallNode *sitter.Node, argumentsNode *sitter.
 
 	for _, callee := range callees {
 		addEdge(callee, nil)
-		if callGraph.imported(callee) {
-			markClassAssignment(callGraph.assignmentGraph.addNode(callee, nil))
-		} else {
-			markClassAssignment(callGraph.assignmentGraph.Assignments[callee])
-		}
+		markClassAssignment(callGraph.assignmentGraph.Assignments[callee])
 	}
 	if len(callees) == 0 && reason != "" {
 		callGraph.addUnresolved(currentNamespace, functionCallNode, function, treeData, reason)
@@ -269,20 +264,6 @@ func pythonGetattrLiteral(call *sitter.Node, treeData []byte, callGraph *CallGra
 		return nil, "", false
 	}
 	return arguments.NamedChild(0), name, true
-}
-
-// imported reports whether every value of the namespace is an import of
-// the file or a name under one, as requests//get.
-func (cg *CallGraph) imported(namespace string) bool {
-	values := cg.assignmentGraph.resolve(namespace)
-	if len(values) == 0 {
-		return false
-	}
-	return !slices.ContainsFunc(values, func(value *assignmentNode) bool {
-		return !slices.ContainsFunc(cg.Imports, func(imp Import) bool {
-			return imp.Namespace != "" && (value.Namespace == imp.Namespace || strings.HasPrefix(value.Namespace, imp.Namespace+namespaceSeparator))
-		})
-	})
 }
 
 // pythonDynamicImports are the functions that import a module by a name

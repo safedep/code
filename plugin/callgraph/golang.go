@@ -1,6 +1,9 @@
 package callgraph
 
 import (
+	"slices"
+	"strings"
+
 	"github.com/safedep/code/core"
 	"github.com/safedep/code/langcode"
 	"github.com/safedep/dry/log"
@@ -110,9 +113,7 @@ func goCallExpressionProcessor(callNode *sitter.Node, treeData []byte, currentNa
 		ref := callGraph.reference(callee, CallCall, functionNode, callArguments)
 		ref.Unbound = unbound
 		callGraph.addCall(currentNamespace, nil, ref)
-		if callGraph.imported(callee) {
-			result.addAssignments(callGraph.assignmentGraph.addNode(callee, nil))
-		}
+		result.addAssignments(callGraph.importedValue(callee))
 	}
 
 	return result
@@ -120,38 +121,77 @@ func goCallExpressionProcessor(callNode *sitter.Node, treeData []byte, currentNa
 
 // goSelectorProcessor gives the value of a selector in a value position. A
 // selector whose root names an import gives the import and the names, as
-// crypto//tls//VersionTLS12 for tls.VersionTLS12. A selector of a call gives
-// no value. Any other selector gives the values of its operand.
+// crypto//tls//VersionTLS12 for tls.VersionTLS12. A selector of a call, and
+// a chain past maxMemberExpressionDepth, give no value. Any other selector
+// gives the values of its operand.
 func goSelectorProcessor(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
 	if node == nil {
 		return newProcessorResult()
 	}
 
-	if goImportRoot(node, treeData, currentNamespace, callGraph) {
-		result := newProcessorResult()
-		names, _ := resolveGoSelectorExpression(node, treeData, currentNamespace, callGraph)
-		for _, name := range names {
-			result.addAssignments(callGraph.assignmentGraph.addNode(name, nil))
+	root, names := goSelectorChain(node, treeData, callGraph)
+	switch {
+	case root == nil:
+		return skipResultsProcessor(node, treeData, currentNamespace, callGraph, metadata)
+	case root.Type() == "identifier":
+		if values, ok := goImportedNames(root, names, treeData, currentNamespace, callGraph); ok {
+			result := newProcessorResult()
+			for _, value := range values {
+				result.addAssignments(callGraph.assignmentGraph.valueNode(value))
+			}
+			return result
 		}
-		return result
+	case goComputedByCall(root, callGraph):
+		return skipResultsProcessor(node, treeData, currentNamespace, callGraph, metadata)
 	}
-
-	result := processChildren(node, treeData, currentNamespace, callGraph, metadata)
-	if operand := callGraph.unwrap(node.ChildByFieldName("operand")); operand != nil && operand.Type() == "call_expression" {
-		return newProcessorResult()
-	}
-	return result
+	return processChildren(node, treeData, currentNamespace, callGraph, metadata)
 }
 
-// goImportRoot reports that the first operand of a chain of selectors is a
-// name that resolves to an import, as tls in tls.VersionTLS12.
-func goImportRoot(selector *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph) bool {
-	root := callGraph.unwrap(chainRoot(selector, "selector_expression", "operand"))
-	if root == nil || root.Type() != "identifier" {
-		return false
+// goSelectorChain returns the first operand of a chain of selectors and the
+// names of the chain, as tls and VersionTLS12 for tls.VersionTLS12. It
+// looks through parentheses. Past maxMemberExpressionDepth it returns no
+// operand.
+func goSelectorChain(selector *sitter.Node, treeData []byte, callGraph *CallGraph) (*sitter.Node, []string) {
+	var names []string
+	node := callGraph.unwrap(selector)
+	for depth := 0; node != nil && node.Type() == "selector_expression"; depth++ {
+		field := node.ChildByFieldName("field")
+		if depth > maxMemberExpressionDepth || field == nil {
+			return nil, nil
+		}
+		names = append(names, field.Content(treeData))
+		node = callGraph.unwrap(node.ChildByFieldName("operand"))
 	}
+	slices.Reverse(names)
+	return node, names
+}
+
+// goImportedNames qualifies the names with the import that root resolves
+// to, as crypto//rand//Reader for rand and Reader. It reports false for a
+// root that names no import.
+func goImportedNames(root *sitter.Node, names []string, treeData []byte, currentNamespace string, callGraph *CallGraph) ([]string, bool) {
 	binding, ok := searchSymbolInScopeChain(root.Content(treeData), currentNamespace, callGraph)
-	return ok && callGraph.imported(binding.Namespace)
+	if !ok || !callGraph.imported(binding.Namespace) {
+		return nil, false
+	}
+	targets := callGraph.receiverTargets(binding.Namespace, currentNamespace, root)
+	return qualify(namespacesOf(targets), strings.Join(names, namespaceSeparator)), true
+}
+
+// goComputedByCall reports that the value of node is a part of the result
+// of a call, as in f().x, f()[0] or f().(T).
+func goComputedByCall(node *sitter.Node, callGraph *CallGraph) bool {
+	for depth := 0; node != nil && depth <= maxMemberExpressionDepth; depth++ {
+		switch node.Type() {
+		case "call_expression":
+			return true
+		case "selector_expression", "index_expression", "type_assertion_expression":
+			node = callGraph.unwrap(node.ChildByFieldName("operand"))
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // resolveGoSelectorExpression resolves Go selector expressions like pkg.Func
@@ -256,7 +296,7 @@ func goNameNamespace(nameNode *sitter.Node, treeData []byte, currentNamespace st
 // goTypeConversionProcessor adds the call of a generic function with type
 // arguments, as work[string](x), which the grammar parses as a conversion
 // to a generic type. A conversion to a generic type calls no code, and its
-// edge goes to the type.
+// edge goes to the type. The value of a call of an import is the callee.
 func goTypeConversionProcessor(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
 	result := newProcessorResult()
 	if node == nil {
@@ -266,7 +306,7 @@ func goTypeConversionProcessor(node *sitter.Node, treeData []byte, currentNamesp
 	if operand := node.ChildByFieldName("operand"); operand != nil {
 		var values []*assignmentNode
 		for _, value := range processNode(operand, treeData, currentNamespace, callGraph, metadata).ImmediateAssignments {
-			values = append(values, callGraph.assignmentGraph.resolve(value.Namespace)...)
+			values = append(values, callGraph.assignmentGraph.terminals(value)...)
 		}
 		args = append(args, callGraph.assignmentGraph.argumentOf(values))
 	}
@@ -276,6 +316,7 @@ func goTypeConversionProcessor(node *sitter.Node, treeData []byte, currentNamesp
 	}
 	if callee, ok := goTypeNamespace(typeNode, treeData, currentNamespace, callGraph); ok {
 		callGraph.addCall(currentNamespace, nil, callGraph.reference(callee, CallCall, typeNode.ChildByFieldName("type"), args))
+		result.addAssignments(callGraph.importedValue(callee))
 	}
 	return result
 }

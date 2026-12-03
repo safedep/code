@@ -367,8 +367,7 @@ func resolveCallArguments(argumentsListNode *sitter.Node, treeData []byte, curre
 
 		resolvedTerminalAssignmentNodes := []*assignmentNode{}
 		for _, assignmentNode := range childProcessorResult.ImmediateAssignments {
-			resolvedNodes := callGraph.assignmentGraph.resolve(assignmentNode.Namespace)
-			resolvedTerminalAssignmentNodes = append(resolvedTerminalAssignmentNodes, resolvedNodes...)
+			resolvedTerminalAssignmentNodes = append(resolvedTerminalAssignmentNodes, callGraph.assignmentGraph.terminals(assignmentNode)...)
 		}
 
 		argument := callGraph.assignmentGraph.argumentOf(resolvedTerminalAssignmentNodes)

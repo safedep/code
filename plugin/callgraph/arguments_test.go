@@ -336,6 +336,77 @@ func TestGoArgumentGivesTheImportedCallOrName(t *testing.T) {
 			callee: "fmt//Println",
 			want:   []CallArgument{{Values: []ArgumentValue{}}},
 		},
+		{
+			name:   "parenthesized member of an import",
+			body:   "func main() {\n\tfmt.Println((http.DefaultClient).Timeout)\n}\n",
+			callee: "fmt//Println",
+			want:   []CallArgument{value("net//http//DefaultClient//Timeout")},
+		},
+		{
+			name:   "parenthesized call of an import",
+			body:   "func main() {\n\tfmt.Println((elliptic.P256()))\n}\n",
+			callee: "fmt//Println",
+			want:   []CallArgument{value("crypto//elliptic//P256")},
+		},
+		{
+			name:    "chain past the member depth limit",
+			imports: "\t\"fmt\"\n\n\t\"example.com/gen\"\n",
+			body:    "func main() {\n\tfmt.Println(gen.a1.a2.a3.a4.a5.a6.a7.a8.a9.a10.a11.a12)\n}\n",
+			callee:  "fmt//Println",
+			want:    []CallArgument{{Values: []ArgumentValue{}}},
+		},
+		{
+			name:    "member of an index of a call of an import",
+			imports: "\t\"fmt\"\n\n\t\"example.com/gen\"\n",
+			body:    "func main() {\n\tfmt.Println(gen.F()[0].X)\n}\n",
+			callee:  "fmt//Println",
+			want:    []CallArgument{{Values: []ArgumentValue{}}},
+		},
+		{
+			name:    "generic call of an import",
+			imports: "\t\"fmt\"\n\n\t\"example.com/gen\"\n",
+			body:    "func main(x int) {\n\tfmt.Println(gen.F[int](x))\n}\n",
+			callee:  "fmt//Println",
+			want:    []CallArgument{value("example.com//gen//F")},
+		},
+		{
+			// A consumer cannot tell a conversion to an imported type from a
+			// call of an imported function.
+			name:    "conversion to an imported type",
+			imports: "\t\"fmt\"\n\t\"time\"\n",
+			body:    "func main(x int) {\n\tfmt.Println(time.Duration(x))\n}\n",
+			callee:  "fmt//Println",
+			want:    []CallArgument{value("time//Duration")},
+		},
+		{
+			name:   "method value of a variable of an import",
+			body:   "func main() {\n\tfmt.Println(http.DefaultClient.Do)\n}\n",
+			callee: "fmt//Println",
+			want:   []CallArgument{value("net//http//DefaultClient//Do")},
+		},
+		{
+			name:    "cgo call and name",
+			imports: "\t\"C\"\n\t\"fmt\"\n",
+			body:    "func main(n int) {\n\tfmt.Println(C.malloc(n), C.EOF)\n}\n",
+			callee:  "fmt//Println",
+			want:    []CallArgument{value("C//malloc"), value("C//EOF")},
+		},
+		{
+			// A dot import binds no name, so its call and its name give no
+			// import value. This is a known gap.
+			name:    "dot import",
+			imports: "\t. \"crypto/sha256\"\n\t\"fmt\"\n",
+			body:    "func main() {\n\tfmt.Println(New(), Size)\n}\n",
+			callee:  "fmt//Println",
+			want:    []CallArgument{{Values: []ArgumentValue{}}, value("a.go//main//Size")},
+		},
+		{
+			name:    "product of a literal and a constant of an import",
+			imports: "\t\"time\"\n",
+			body:    "func main() {\n\ttime.Sleep(5 * time.Second)\n}\n",
+			callee:  "time//Sleep",
+			want:    []CallArgument{{Values: []ArgumentValue{literalValue("5"), {Namespace: "time//Second"}}}},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

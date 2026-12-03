@@ -209,12 +209,9 @@ func jsCallExpressionProcessor(callNode *sitter.Node, treeData []byte, currentNa
 		ref := callGraph.reference(callee, kind, functionNode, callArguments)
 		ref.Unbound = unbound
 		callGraph.addCall(currentNamespace, nil, ref)
-		// The file cannot tell a factory of a dependency from a function of
-		// it. The value of the call is the callee, as for new X(), so
-		// app.get() in const app = express() keeps the import, as Python
-		// does for a call of an import.
-		if kind == CallCall && callGraph.imported(callee) {
-			result.addAssignments(callGraph.assignmentGraph.addNode(callee, nil))
+		// app.get() in const app = express() keeps the import.
+		if kind == CallCall {
+			result.addAssignments(callGraph.importedValue(callee))
 		}
 	}
 

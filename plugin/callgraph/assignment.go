@@ -75,6 +75,26 @@ func (ag *assignmentGraph) addNode(identifier string, treeNode *sitter.Node) *as
 	return node
 }
 
+// valueNode returns the node of a value that no name holds, as an imported
+// constant: the node that exists, or else a node outside the graph. A file
+// can name more such values than maxAssignmentGraphNodes, and they must not
+// take the room of the names.
+func (ag *assignmentGraph) valueNode(namespace string) *assignmentNode {
+	if node, exists := ag.Assignments[namespace]; exists {
+		return node
+	}
+	return newAssignmentGraphNode(namespace, nil)
+}
+
+// terminals returns the terminal values of node. A node outside the graph
+// is its own terminal value.
+func (ag *assignmentGraph) terminals(node *assignmentNode) []*assignmentNode {
+	if _, exists := ag.Assignments[node.Namespace]; !exists {
+		return []*assignmentNode{node}
+	}
+	return ag.resolve(node.Namespace)
+}
+
 // addAssignment adds the edge from identifier to target.
 func (ag *assignmentGraph) addAssignment(identifier string, identifierTreeNode *sitter.Node, target string, targetTreeNode *sitter.Node) {
 	assignee := ag.addNode(identifier, identifierTreeNode)
