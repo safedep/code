@@ -453,7 +453,7 @@ func resolveCallArguments(argumentsListNode *sitter.Node, treeData []byte, curre
 		childProcessorResult := processNode(valueNode, treeData, currentNamespace, callGraph, metadata)
 
 		scope := callGraph.scopeOf(metadata)
-		argument := callGraph.assignmentGraph.argumentOf(callGraph.valuesOf(valueNode, childProcessorResult, treeData, currentNamespace, scope))
+		argument := callGraph.assignmentGraph.argumentOf(callGraph.argumentValues(valueNode, childProcessorResult, treeData, currentNamespace, scope))
 		argument.Name = name
 		argument.Properties = callGraph.attach(callGraph.objectOf(valueNode, childProcessorResult, treeData, scope), childNode, currentNamespace)
 		result = append(result, argument)
@@ -476,6 +476,23 @@ func (cg *CallGraph) valuesOf(expression *sitter.Node, result processorResult, t
 		values = append(values, cg.assignmentGraph.terminals(node)...)
 	}
 	return values
+}
+
+// argumentValues returns the values of an argument: the value of a
+// qualified name of the profile, or else the values of the expression. The
+// qualified name gives its value in an argument only, so an assignment and
+// a receiver keep the names of the assignment graph.
+func (cg *CallGraph) argumentValues(expression *sitter.Node, result processorResult, treeData []byte, currentNamespace, scope string) []*assignmentNode {
+	if qualified := cg.profile.qualifiedValues; qualified != nil {
+		if names, ok := qualified(cg.unwrap(expression), treeData, currentNamespace, cg); ok {
+			values := make([]*assignmentNode, len(names))
+			for i, name := range names {
+				values[i] = cg.assignmentGraph.valueNode(name)
+			}
+			return values
+		}
+	}
+	return cg.valuesOf(expression, result, treeData, currentNamespace, scope)
 }
 
 // searchSymbolInScopeChain finds symbol in the scope chain of the

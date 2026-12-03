@@ -120,6 +120,10 @@ type languageProfile struct {
 	localValues        bool
 	assignmentDeclares bool
 
+	// qualifiedValues gives the values of a qualified name in an
+	// argument, as a constant of a class in Java. It can be nil.
+	qualifiedValues func(expression *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph) ([]string, bool)
+
 	// declarations are the node types that declare names before their
 	// children run, as a for loop or a catch clause, and the child that
 	// holds the names.

@@ -1147,3 +1147,67 @@ func TestSignatureMatchesAGoStructLiteral(t *testing.T) {
 	require.True(t, found)
 	assert.Equal(t, []ArgumentValue{{Namespace: "crypto//tls//VersionTLS10"}}, field.Values)
 }
+
+func TestJavaChainGivesTheFirstCallItsOwnArguments(t *testing.T) {
+	const imports = "import java.security.KeyFactory;\nimport java.security.MessageDigest;\nimport javax.crypto.Cipher;\n"
+	cases := []struct {
+		name   string
+		body   string
+		callee string
+		want   []CallArgument
+	}{
+		{name: "two calls", body: "KeyFactory.getInstance(\"RSA\").generatePublic(spec);", callee: "KeyFactory//getInstance", want: []CallArgument{{Values: []ArgumentValue{literalValue(`"RSA"`)}}}},
+		{name: "digest", body: "MessageDigest.getInstance(\"SHA-256\").digest(b);", callee: "MessageDigest//getInstance", want: []CallArgument{{Values: []ArgumentValue{literalValue(`"SHA-256"`)}}}},
+		{name: "three calls", body: "Cipher.getInstance(\"AES\").getParameters().getEncoded(\"x\", 1);", callee: "Cipher//getInstance", want: []CallArgument{{Values: []ArgumentValue{literalValue(`"AES"`)}}}},
+		{name: "call on a creation", body: "new B(\"k\").build(1);", callee: "B//build", want: []CallArgument{{Values: []ArgumentValue{literalValue("1")}}}},
+		{name: "chain on a creation", body: "new B(\"k\").with(2).build(1);", callee: "B//with", want: []CallArgument{{Values: []ArgumentValue{literalValue("2")}}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cg := buildAndClose(t, javaLanguage(t), "C.java", imports+"class C { void f(Object spec, byte[] b) { "+tc.body+" } }\n")
+			assert.Equal(t, tc.want, argumentsOf(t, cg, tc.callee))
+		})
+	}
+}
+
+func TestJavaQualifiedConstantInAnArgumentGivesOneValue(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want []ArgumentValue
+	}{
+		{name: "constant of a class of the package", body: "SSLContext.getInstance(Constants.TLS);", want: []ArgumentValue{{Namespace: "Constants//TLS"}}},
+		{name: "constant of an imported class", body: "SSLContext.getInstance(StandardNames.TLS_V13);", want: []ArgumentValue{{Namespace: "org//example//StandardNames//TLS_V13"}}},
+		{name: "two fields", body: "SSLContext.getInstance(Names.Tls.V13);", want: []ArgumentValue{{Namespace: "Names//Tls//V13"}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			source := "import javax.net.ssl.SSLContext;\nimport org.example.StandardNames;\nclass C { void f() { " + tc.body + " } }\n"
+			cg := buildAndClose(t, javaLanguage(t), "C.java", source)
+			args := argumentsOf(t, cg, "getInstance")
+			require.Len(t, args, 1)
+			assert.Equal(t, tc.want, args[0].Values)
+		})
+	}
+}
+
+func TestJavaQualifiedConstantOutsideAnArgumentKeepsItsValue(t *testing.T) {
+	source := "import org.example.A;\nclass C { void f() { Object x = A.B; x.m(); } }\n"
+	cg := buildAndClose(t, javaLanguage(t), "C.java", source)
+
+	assert.Equal(t, []string{"org//example//A//m", "C.java//C//f//B//m"}, calleesOf(cg, "C.java//C//f"), "the receiver keeps the names of today")
+}
+
+func TestJavaQualifiedConstantOfANameWithManyValuesRecordsNothing(t *testing.T) {
+	var source strings.Builder
+	source.WriteString("import javax.net.ssl.SSLContext;\nclass C { void f() { Object n = null;\n")
+	for i := range maxPolymorphicResolutions + 1 {
+		fmt.Fprintf(&source, "n = \"v%d\";\n", i)
+	}
+	source.WriteString("SSLContext.getInstance(n.TLS); } }\n")
+
+	cg := buildAndClose(t, javaLanguage(t), "C.java", source.String())
+
+	assert.Empty(t, cg.Truncations())
+	assert.Empty(t, argumentsOf(t, cg, "getInstance")[0].Values)
+}

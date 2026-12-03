@@ -3,6 +3,7 @@ package callgraph
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/safedep/code/core"
@@ -62,7 +63,53 @@ var javaProfile = languageProfile{
 	members: map[string]memberShape{
 		"method_invocation": {object: named("object"), name: named("name")},
 	},
-	argumentList: "argument_list",
+	argumentList:    "argument_list",
+	qualifiedValues: javaQualifiedValues,
+}
+
+// javaQualifiedValues gives the value of a qualified constant in an
+// argument, as org//example//Names//TLS for Names.TLS when the file imports
+// org.example.Names: the namespace of the first name and the fields. A
+// first name that the scope chain does not bind keeps its name, as
+// Constants//TLS for a class of the package. A chain that starts at this
+// or at a call gives no such value.
+func javaQualifiedValues(expression *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph) ([]string, bool) {
+	var fields []string
+	node := expression
+	for depth := 0; node != nil && node.Type() == "field_access"; depth++ {
+		field := node.ChildByFieldName("field")
+		if depth > maxMemberExpressionDepth || field == nil {
+			return nil, false
+		}
+		fields = append(fields, field.Content(treeData))
+		node = node.ChildByFieldName("object")
+	}
+	if node == nil || node.Type() != "identifier" || len(fields) == 0 {
+		return nil, false
+	}
+	slices.Reverse(fields)
+	suffix := strings.Join(fields, namespaceSeparator)
+	root := node.Content(treeData)
+	// identifierProcessor gives a name that the scope chain does not bind
+	// a node of its own, with no value. Such a node binds nothing.
+	binding, ok := searchSymbolInScopeChain(root, currentNamespace, callGraph)
+	if !ok || binding.kind == "identifier" && len(binding.AssignedTo) == 0 {
+		return []string{root + namespaceSeparator + suffix}, true
+	}
+	// A name with many values gives none, and a literal value has no
+	// field. It records no truncation, as the value limits of an argument
+	// record none.
+	targets := callGraph.assignmentGraph.resolve(binding.Namespace)
+	if len(targets) > maxPolymorphicResolutions {
+		return []string{}, true
+	}
+	var names []string
+	for _, target := range targets {
+		if !callGraph.assignmentGraph.literals[target.kind] {
+			names = append(names, target.Namespace+namespaceSeparator+suffix)
+		}
+	}
+	return names, true
 }
 
 // scopedIdentifierProcessor gives the namespace of a qualified type name, as
@@ -305,12 +352,16 @@ func methodInvocationProcessor(methodInvocationNode *sitter.Node, treeData []byt
 // resolveQualifiedInvocation adds the edges of a method call with an
 // object, as a.b.m() or a.m1().m2(). It processes the arguments of each
 // call of a chain, and resolves the first call of the chain on its object
-// creation or on the names of its object.
+// creation or on the names of its object, with the arguments of that call.
 func resolveQualifiedInvocation(invocation, object *sitter.Node, methodName string, args []CallArgument, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) {
 	recordChainedCalls(invocation, treeData, currentNamespace, callGraph)
 	chained := false
 	for object.Type() == "method_invocation" {
-		processMethodArgs(object, treeData, currentNamespace, callGraph, metadata)
+		// The edge goes to the first call of the chain, so it carries the
+		// arguments of that call. The arguments of a call between the first
+		// and the last are processed twice in a chain of three or more, as
+		// before; a fix would change the edges inside them.
+		args = processMethodArgs(object, treeData, currentNamespace, callGraph, metadata)
 		chained = true
 		next := object.ChildByFieldName("object")
 		if next == nil || next.Type() != "method_invocation" {
