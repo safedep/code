@@ -18,6 +18,7 @@ var goProfile = languageProfile{
 		"composite_literal":          skipResultsProcessor,
 		"function_declaration":       functionDefinitionProcessor,
 		"method_declaration":         goMethodDeclarationProcessor,
+		"selector_expression":        goSelectorProcessor,
 		"slice_expression":           skipResultsProcessor,
 		"type_arguments":             skippedProcessor,
 		"type_conversion_expression": goTypeConversionProcessor,
@@ -48,7 +49,9 @@ var goProfile = languageProfile{
 }
 
 // goCallExpressionProcessor adds the edges of a Go call, as os//WriteFile for
-// os.WriteFile(name, data, 0644) and helper for helper(10).
+// os.WriteFile(name, data, 0644) and helper for helper(10). The value of a
+// call of an import is the callee, as crypto//elliptic//P256 for
+// elliptic.P256().
 func goCallExpressionProcessor(callNode *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
 	if callNode == nil {
 		return newProcessorResult()
@@ -106,9 +109,48 @@ func goCallExpressionProcessor(callNode *sitter.Node, treeData []byte, currentNa
 		ref := callGraph.reference(callee, CallCall, functionNode, callArguments)
 		ref.Unbound = unbound
 		callGraph.addCall(currentNamespace, nil, ref)
+		if callGraph.imported(callee) {
+			result.addAssignments(callGraph.assignmentGraph.addNode(callee, nil))
+		}
 	}
 
 	return result
+}
+
+// goSelectorProcessor gives the value of a selector in a value position. A
+// selector whose root names an import gives the import and the names, as
+// crypto//tls//VersionTLS12 for tls.VersionTLS12. A selector of a call gives
+// no value. Any other selector gives the values of its operand.
+func goSelectorProcessor(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
+	if node == nil {
+		return newProcessorResult()
+	}
+
+	if goImportRoot(node, treeData, currentNamespace, callGraph) {
+		result := newProcessorResult()
+		names, _ := resolveGoSelectorExpression(node, treeData, currentNamespace, callGraph)
+		for _, name := range names {
+			result.addAssignments(callGraph.assignmentGraph.addNode(name, nil))
+		}
+		return result
+	}
+
+	result := processChildren(node, treeData, currentNamespace, callGraph, metadata)
+	if operand := callGraph.unwrap(node.ChildByFieldName("operand")); operand != nil && operand.Type() == "call_expression" {
+		return newProcessorResult()
+	}
+	return result
+}
+
+// goImportRoot reports that the first operand of a chain of selectors is a
+// name that resolves to an import, as tls in tls.VersionTLS12.
+func goImportRoot(selector *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph) bool {
+	root := callGraph.unwrap(chainRoot(selector, "selector_expression", "operand"))
+	if root == nil || root.Type() != "identifier" {
+		return false
+	}
+	binding, ok := searchSymbolInScopeChain(root.Content(treeData), currentNamespace, callGraph)
+	return ok && callGraph.imported(binding.Namespace)
 }
 
 // resolveGoSelectorExpression resolves Go selector expressions like pkg.Func

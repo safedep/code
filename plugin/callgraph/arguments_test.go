@@ -258,3 +258,108 @@ func TestIndexConstraintMatchesAKeywordAtItsWrittenPlace(t *testing.T) {
 	require.True(t, found)
 	assert.Equal(t, []ArgumentValue{literalValue("1024")}, arg.Values)
 }
+
+func goFile(imports, body string) string {
+	return "package main\n\nimport (\n" + imports + ")\n\n" + body
+}
+
+func TestGoArgumentGivesTheImportedCallOrName(t *testing.T) {
+	const cryptoImports = "\t\"crypto\"\n\t\"crypto/ecdsa\"\n\t\"crypto/elliptic\"\n\t\"crypto/hmac\"\n\t\"crypto/rand\"\n\t\"crypto/rsa\"\n\t\"crypto/sha256\"\n\t\"fmt\"\n\t\"net/http\"\n\t\"strings\"\n\n\t\"golang.org/x/crypto/bcrypt\"\n"
+	value := func(namespace string) CallArgument {
+		return CallArgument{Values: []ArgumentValue{{Namespace: namespace}}}
+	}
+	cases := []struct {
+		name    string
+		imports string
+		body    string
+		callee  string
+		want    []CallArgument
+	}{
+		{
+			name:   "call and name of an import",
+			body:   "func main() {\n\tecdsa.GenerateKey(elliptic.P256(), rand.Reader)\n}\n",
+			callee: "ecdsa//GenerateKey",
+			want:   []CallArgument{value("crypto//elliptic//P256"), value("crypto//rand//Reader")},
+		},
+		{
+			name:   "function of an import as a value",
+			body:   "func sign(key []byte) {\n\thmac.New(sha256.New, key)\n}\n",
+			callee: "hmac//New",
+			want:   []CallArgument{value("crypto//sha256//New"), value("a.go//sign//key")},
+		},
+		{
+			name:   "constant of an import",
+			body:   "func hash(p []byte) {\n\tbcrypt.GenerateFromPassword(p, bcrypt.DefaultCost)\n}\n",
+			callee: "GenerateFromPassword",
+			want:   []CallArgument{value("a.go//hash//p"), value("golang.org//x//crypto//bcrypt//DefaultCost")},
+		},
+		{
+			name:   "names of two imports among locals",
+			body:   "func sign(k *rsa.PrivateKey, d []byte) {\n\trsa.SignPKCS1v15(rand.Reader, k, crypto.SHA1, d)\n}\n",
+			callee: "SignPKCS1v15",
+			want:   []CallArgument{value("crypto//rand//Reader"), value("a.go//sign//k"), value("crypto//SHA1"), value("a.go//sign//d")},
+		},
+		{
+			name:    "aliased import",
+			imports: "\tec \"crypto/elliptic\"\n\t\"crypto/ecdsa\"\n\t\"crypto/rand\"\n",
+			body:    "func main() {\n\tecdsa.GenerateKey(ec.P384(), rand.Reader)\n}\n",
+			callee:  "ecdsa//GenerateKey",
+			want:    []CallArgument{value("crypto//elliptic//P384"), value("crypto//rand//Reader")},
+		},
+		{
+			name:   "member of a variable of an import",
+			body:   "func main() {\n\tfmt.Println(http.DefaultClient.Timeout)\n}\n",
+			callee: "fmt//Println",
+			want:   []CallArgument{value("net//http//DefaultClient//Timeout")},
+		},
+		{
+			name:   "call of an import in a call of an import",
+			body:   "func main(s string) {\n\tfmt.Println(strings.ToUpper(strings.TrimSpace(s)))\n}\n",
+			callee: "fmt//Println",
+			want:   []CallArgument{value("strings//ToUpper")},
+		},
+		{
+			name:   "member of a call of an import",
+			body:   "func main() {\n\tfmt.Println(elliptic.P256().Params().BitSize)\n}\n",
+			callee: "fmt//Println",
+			want:   []CallArgument{{Values: []ArgumentValue{}}},
+		},
+		{
+			name:   "member of a local name",
+			body:   "func show(local http.Request) {\n\tfmt.Println(local.Method)\n}\n",
+			callee: "fmt//Println",
+			want:   []CallArgument{value("a.go//show//local")},
+		},
+		{
+			name:   "call of a local function",
+			body:   "func helper() int { return 1 }\n\nfunc main() {\n\tfmt.Println(helper())\n}\n",
+			callee: "fmt//Println",
+			want:   []CallArgument{{Values: []ArgumentValue{}}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			imports := tc.imports
+			if imports == "" {
+				imports = cryptoImports
+			}
+			cg := buildAndClose(t, goLanguage(t), "a.go", goFile(imports, tc.body))
+			assert.Equal(t, tc.want, argumentsOf(t, cg, tc.callee))
+		})
+	}
+}
+
+func TestGoValueOfACallAddsNoEdge(t *testing.T) {
+	source := goFile("\t\"crypto/elliptic\"\n\t\"fmt\"\n\t\"strings\"\n",
+		"func main(s string) {\n\tfmt.Println(strings.ToUpper(strings.TrimSpace(s)), elliptic.P256().Params().BitSize)\n}\n")
+	cg := buildAndClose(t, goLanguage(t), "a.go", source)
+
+	assert.Equal(t, []string{
+		"strings//TrimSpace",
+		"strings//ToUpper",
+		"crypto//elliptic//P256",
+		"crypto//elliptic//P256//Params",
+		"fmt//Println",
+	}, calleesOf(cg, "a.go//main"))
+	assert.Empty(t, cg.Unresolved())
+}
