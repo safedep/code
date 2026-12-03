@@ -363,3 +363,14 @@ func TestGoValueOfACallAddsNoEdge(t *testing.T) {
 	}, calleesOf(cg, "a.go//main"))
 	assert.Empty(t, cg.Unresolved())
 }
+
+func TestGoFuncLiteralArgumentHasNoValue(t *testing.T) {
+	source := goFile("\t\"crypto/md5\"\n\t\"testing\"\n",
+		"func TestHash(t *testing.T) {\n\tt.Run(\"x\", func(t *testing.T) { h := md5.New(); use(h) })\n}\n")
+	cg := buildAndClose(t, goLanguage(t), "a.go", source)
+
+	args := argumentsOf(t, cg, "t//Run")
+	require.Len(t, args, 2)
+	assert.Empty(t, args[1].Values)
+	assert.Equal(t, []string{"crypto//md5//New", "a.go//TestHash//use", "a.go//TestHash//t//Run"}, calleesOf(cg, "a.go//TestHash"))
+}

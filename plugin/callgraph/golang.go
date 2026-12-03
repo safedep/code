@@ -16,6 +16,7 @@ var goProfile = languageProfile{
 	processors: map[string]nodeProcessor{
 		"call_expression":            goCallExpressionProcessor,
 		"composite_literal":          skipResultsProcessor,
+		"func_literal":               skipResultsProcessor,
 		"function_declaration":       functionDefinitionProcessor,
 		"method_declaration":         goMethodDeclarationProcessor,
 		"selector_expression":        goSelectorProcessor,
