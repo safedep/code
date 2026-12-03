@@ -13,7 +13,7 @@ them.
 | `pins.txt` | One line per repository: `<language> <owner/repository> <commit>` |
 | `specs_test.go` | The callee patterns of a crypto detection and the slots that it reads |
 | `oracle_test.go` | The oracle. It labels the wanted value of each slot from the syntax tree, with no call graph |
-| `main_test.go` | `TestSites`, `TestMeasure` and `TestPerf` |
+| `main_test.go` | `TestSites`, `TestMeasure`, `TestPerf`, and `TestOuterLetOfACallback` for a shape that the corpus does not hold |
 | `sites.json` | The ground truth: one entry per labelled slot |
 | `report.md` | The numbers of the last run that a person committed |
 
@@ -52,13 +52,20 @@ The oracle labels a slot when its value is one of these:
   `elliptic.P256()` or `tls.VersionTLS12`;
 - a name that the same function, or the file level, writes exactly one
   time with one of the two shapes above.
+- a `let` or a `var` of JavaScript with no value, that exactly one nested
+  function writes with one of the shapes above.
 
 Any other slot is dynamic, as a parameter or a field of `self`, and is no
 site. `TestSites` writes those slots to `sites.dynamic.json` for a reader.
 The repository does not hold that file.
 
 The pattern of a site is `kind/class/shape`. The class says where the value
-is: `direct` in the argument, `local` in the function, `file` at file level.
+is: `direct` in the argument, `local` in the function, `file` at file level,
+and `outer` for a `let` or a `var` of JavaScript with no value that exactly
+one nested function writes, as `opts` in
+`let opts; beforeEach(() => { opts = {...} })`. The corpus holds no `outer`
+site at a crypto call, so `TestOuterLetOfACallback` labels one in an inline
+source.
 The shape is `literal`, `call` or `qualified`. A `prop` slot also names how
 it reaches the object: `prop(literal)` for an object in the argument, and
 `prop(var-local)` for a name that holds it.

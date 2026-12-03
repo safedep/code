@@ -534,3 +534,47 @@ func (st *perfStat) String() string {
 	return fmt.Sprintf("files=%d failed=%d truncated=%d MiB=%.1f parse=%.1fs build=%.1fs dfs=%.1fs nodes=%d refs=%d args=%d values=%d",
 		st.files, st.failed, st.truncated, float64(st.bytes)/(1<<20), st.parse.Seconds(), st.build.Seconds(), st.dfs.Seconds(), st.nodes, st.refs, st.args, st.values)
 }
+
+// TestOuterLetOfACallback labels a slot that the corpus does not hold: an
+// object that a callback writes to a let of the function around it. The
+// call graph must read it.
+func TestOuterLetOfACallback(t *testing.T) {
+	cases := []struct {
+		name    string
+		source  string
+		outcome string
+	}{
+		{
+			name:    "one write in a callback",
+			source:  "const jwt = require('jsonwebtoken');\ndescribe('x', () => {\n  let opts;\n  beforeEach(() => { opts = { algorithm: 'HS256' }; });\n  it('y', () => { jwt.sign({}, 'k', opts); });\n});\n",
+			outcome: "right",
+		},
+		{
+			name:   "two writes",
+			source: "const jwt = require('jsonwebtoken');\ndescribe('x', () => {\n  let opts;\n  beforeEach(() => { opts = { algorithm: 'HS256' }; });\n  afterEach(() => { opts = { algorithm: 'none' }; });\n  it('y', () => { jwt.sign({}, 'k', opts); });\n});\n",
+		},
+	}
+	language, err := lang.NewJavascriptLanguage()
+	require.NoError(t, err)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tree, err := parser.ParseBytes(context.Background(), language, []byte(tc.source), parser.WithFileName("a.js"))
+			require.NoError(t, err)
+			defer tree.Close()
+			o := &oracle{lang: "js", syn: syntaxes["js"], src: []byte(tc.source), root: tree.Tree().RootNode()}
+			var sites []Site
+			o.label(o.root, "a.js", &sites)
+			labelled := slices.DeleteFunc(sites, func(s Site) bool { return s.Class == "dynamic" || s.Class == "absent" })
+			if tc.outcome == "" {
+				assert.Empty(t, labelled)
+				return
+			}
+			require.Len(t, labelled, 1)
+			assert.Equal(t, "var-outer", labelled[0].Via)
+			cg, err := callgraph.Build(context.Background(), tree)
+			require.NoError(t, err)
+			outcome, got := evaluate(cg, labelled[0])
+			assert.Equal(t, tc.outcome, outcome, got)
+		})
+	}
+}

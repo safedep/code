@@ -414,8 +414,13 @@ func (o *oracle) enclosingFunction(n *sitter.Node) *sitter.Node {
 }
 
 // binding is one write of a name. value is nil for a write whose value the
-// oracle does not read, as a loop variable.
-type binding struct{ value *sitter.Node }
+// oracle does not read, as a loop variable. decl marks a declarator, and
+// bare a let or a var of JavaScript with no value.
+type binding struct {
+	value *sitter.Node
+	bare  bool
+	decl  bool
+}
 
 // bindings returns the writes of name below scope, with no step into a
 // nested function. param reports that name is a parameter of scope.
@@ -479,7 +484,7 @@ func (o *oracle) isName(n *sitter.Node, name string) bool {
 
 // bind adds the write that node makes to name, if any.
 func (o *oracle) bind(n *sitter.Node, name string, out *[]binding) {
-	add := func(v *sitter.Node) { *out = append(*out, binding{v}) }
+	add := func(v *sitter.Node) { *out = append(*out, binding{value: v}) }
 	switch n.Type() {
 	case "short_var_declaration", "assignment":
 		o.bindPairs(n.ChildByFieldName("left"), n.ChildByFieldName("right"), name, add)
@@ -499,7 +504,9 @@ func (o *oracle) bind(n *sitter.Node, name string, out *[]binding) {
 		nameNode, value := n.ChildByFieldName("name"), n.ChildByFieldName("value")
 		switch {
 		case o.isName(nameNode, name) && value != nil:
-			add(value)
+			*out = append(*out, binding{value: value, decl: true})
+		case o.isName(nameNode, name) && o.lang == "js" && o.rebindable(n):
+			*out = append(*out, binding{bare: true, decl: true})
 		case o.isName(nameNode, name) && o.lang != "java":
 			add(nil)
 		case nameNode != nil && nameNode.Type() != "identifier" && o.holdsBareName(nameNode, name):
@@ -623,7 +630,14 @@ func (o *oracle) holdsBareName(n *sitter.Node, name string) bool {
 func (o *oracle) lookup(at *sitter.Node, name string) (value *sitter.Node, class string, ok bool) {
 	for fn := o.enclosingFunction(at); fn != nil; fn = o.enclosingFunction(fn) {
 		found, param := o.bindings(fn, name)
-		if param || len(found) > 1 || len(found) == 1 && found[0].value == nil {
+		if param || len(found) > 1 {
+			return nil, "", false
+		}
+		if len(found) == 1 && found[0].bare {
+			value, ok := o.callbackWrite(fn, name)
+			return value, "outer", ok
+		}
+		if len(found) == 1 && found[0].value == nil {
 			return nil, "", false
 		}
 		if len(found) == 1 {
@@ -631,10 +645,58 @@ func (o *oracle) lookup(at *sitter.Node, name string) (value *sitter.Node, class
 		}
 	}
 	found, _ := o.bindings(o.root, name)
+	if len(found) == 1 && found[0].bare {
+		value, ok := o.callbackWrite(o.root, name)
+		return value, "outer", ok
+	}
 	if len(found) == 1 && found[0].value != nil {
 		return found[0].value, "file", true
 	}
 	return nil, "", false
+}
+
+// rebindable reports that a declarator is a let or a var of JavaScript.
+func (o *oracle) rebindable(declarator *sitter.Node) bool {
+	parent := declarator.Parent()
+	if parent == nil {
+		return false
+	}
+	if parent.Type() == "variable_declaration" {
+		return true
+	}
+	first := parent.Child(0)
+	return first != nil && o.text(first) == "let"
+}
+
+// callbackWrite returns the one value that the nested functions of scope
+// write to name, for a let or a var of scope with no value, as cfg in
+// let cfg; beforeEach(() => { cfg = {...} }). A nested function that takes
+// or declares the name holds another name. ok is false for no write, for
+// more than one write, and for a write whose value the oracle does not
+// read.
+func (o *oracle) callbackWrite(scope *sitter.Node, name string) (*sitter.Node, bool) {
+	var writes []binding
+	var walk func(n *sitter.Node, nested bool)
+	walk = func(n *sitter.Node, nested bool) {
+		if n != scope && o.syn.functions[n.Type()] {
+			found, param := o.bindings(n, name)
+			if param || slices.ContainsFunc(found, func(b binding) bool { return b.decl || b.value == nil }) {
+				return
+			}
+			nested = true
+		}
+		if nested {
+			o.bind(n, name, &writes)
+		}
+		for _, c := range ts.NamedChildren(n) {
+			walk(c, nested)
+		}
+	}
+	walk(scope, false)
+	if len(writes) != 1 || writes[0].value == nil {
+		return nil, false
+	}
+	return writes[0].value, true
 }
 
 // bound reports whether the file writes the name anywhere, or takes it as
