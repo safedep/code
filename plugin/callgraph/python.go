@@ -23,14 +23,18 @@ var pythonProfile = languageProfile{
 		"binary_operator":     binaryOperatorProcessor,
 		"call":                callProcessor,
 		"class_definition":    classDefinitionProcessor,
+		"dictionary":          objectLiteralProcessor,
 		"function_definition": functionDefinitionProcessor,
 		"subscript":           skipResultsProcessor,
 	},
 	literals: map[string]bool{
 		"false": true, "float": true, "integer": true, "none": true, "string": true, "true": true,
 	},
-	collections: map[string]bool{"dictionary": true, "list": true, "set": true, "tuple": true},
-	ignored:     map[string]bool{"comment": true, "import_from_statement": true, "import_statement": true},
+	collections: map[string]bool{"list": true, "set": true, "tuple": true},
+	objects: map[string]objectShape{
+		"dictionary": {pair: "pair", key: named("key"), value: named("value"), keys: map[string]bool{"integer": true}, spread: "dictionary_splat"},
+	},
+	ignored: map[string]bool{"comment": true, "import_from_statement": true, "import_statement": true},
 	reachable: map[string]bool{
 		"module":              true,
 		"class_definition":    true,

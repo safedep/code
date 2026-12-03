@@ -545,3 +545,262 @@ func TestGoLocalThatHidesAnImportKeepsItsCallee(t *testing.T) {
 
 	assert.Equal(t, []string{"rand", "fmt//Println"}, calleesOf(cg, "a.go//f"), "the edge of a call keeps the import as today")
 }
+
+func property(name string, values ...ArgumentValue) CallArgument {
+	if values == nil {
+		values = []ArgumentValue{}
+	}
+	return CallArgument{Name: name, Values: values}
+}
+
+func TestObjectArgumentHasProperties(t *testing.T) {
+	const jsImports = "const crypto = require('crypto');\nconst jwt = require('jsonwebtoken');\n"
+	const tsImports = "import * as crypto from 'crypto';\n"
+	const pyImports = "import jwt\n"
+	cases := []struct {
+		name     string
+		language core.Language
+		file     string
+		source   string
+		callee   string
+		index    int
+		want     []CallArgument
+	}{
+		{
+			name: "object literal", language: javascriptLanguage(t), file: "a.js",
+			source: jsImports + "crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });\n",
+			callee: "generateKeyPairSync", index: 1,
+			want: []CallArgument{property("modulusLength", literalValue("2048"))},
+		},
+		{
+			name: "object in a variable with a nested object", language: javascriptLanguage(t), file: "a.js",
+			source: jsImports + "const opts = { modulusLength: 1024, publicKeyEncoding: { type: 'spki' } };\ncrypto.generateKeyPairSync('rsa', opts);\n",
+			callee: "generateKeyPairSync", index: 1,
+			want: []CallArgument{
+				property("modulusLength", literalValue("1024")),
+				{Name: "publicKeyEncoding", Values: []ArgumentValue{}, Properties: []CallArgument{property("type", literalValue("'spki'"))}},
+			},
+		},
+		{
+			name: "property with a name", language: javascriptLanguage(t), file: "a.js",
+			source: jsImports + "const bits = 4096;\ncrypto.generateKeyPairSync('rsa', { modulusLength: bits });\n",
+			callee: "generateKeyPairSync", index: 1,
+			want: []CallArgument{property("modulusLength", literalValue("4096"))},
+		},
+		{
+			name: "property that holds an object in a variable", language: javascriptLanguage(t), file: "a.js",
+			source: jsImports + "const enc = { type: 'spki' };\ncrypto.generateKeyPairSync('rsa', { publicKeyEncoding: enc });\n",
+			callee: "generateKeyPairSync", index: 1,
+			want: []CallArgument{
+				{Name: "publicKeyEncoding", Values: []ArgumentValue{{Namespace: "a.js//enc"}}, Properties: []CallArgument{property("type", literalValue("'spki'"))}},
+			},
+		},
+		{
+			name: "shorthand and spread", language: javascriptLanguage(t), file: "a.js",
+			source: jsImports + "const opts = { publicExponent: 3 };\nconst modulusLength = 512;\ncrypto.generateKeyPairSync('rsa', { modulusLength, ...opts });\n",
+			callee: "generateKeyPairSync", index: 1,
+			want: []CallArgument{property("modulusLength", literalValue("512")), property("publicExponent", literalValue("3"))},
+		},
+		{
+			name: "options of a call with three arguments", language: javascriptLanguage(t), file: "a.js",
+			source: jsImports + "jwt.sign({}, 'k', { algorithm: 'HS256', expiresIn: '1h' });\n",
+			callee: "sign", index: 2,
+			want: []CallArgument{property("algorithm", literalValue("'HS256'")), property("expiresIn", literalValue("'1h'"))},
+		},
+		{
+			name: "empty object", language: javascriptLanguage(t), file: "a.js",
+			source: jsImports + "jwt.sign({}, 'k', { algorithm: 'HS256' });\n",
+			callee: "sign", index: 0,
+		},
+		{
+			name: "array value", language: javascriptLanguage(t), file: "a.js",
+			source: jsImports + "jwt.verify('t', 'k', { algorithms: ['HS256'] });\n",
+			callee: "verify", index: 2,
+			want: []CallArgument{property("algorithms")},
+		},
+		{
+			name: "keys of each kind", language: javascriptLanguage(t), file: "a.js",
+			source: jsImports + "const k = 'x';\ncrypto.createHash({ 'single': 1, \"double\": 2, 3: 'three', [k]: 4, 'it\\'s': 5, run() {} });\n",
+			callee: "createHash", index: 0,
+			want: []CallArgument{property("single", literalValue("1")), property("double", literalValue("2")), property("3", literalValue("'three'"))},
+		},
+		{
+			name: "two writes", language: javascriptLanguage(t), file: "a.js",
+			source: jsImports + "let o = { a: 1, c: { d: 1 } };\no = { b: 2, a: 1, c: { d: 2 } };\ncrypto.createHash(o);\n",
+			callee: "createHash", index: 0,
+			want: []CallArgument{
+				property("a", literalValue("1")),
+				{Name: "c", Values: []ArgumentValue{}, Properties: []CallArgument{property("d", literalValue("1"), literalValue("2"))}},
+				property("b", literalValue("2")),
+			},
+		},
+		{
+			name: "variable of a function", language: javascriptLanguage(t), file: "a.js",
+			source: jsImports + "function g() {\n  const o = { a: 1 };\n  crypto.createHash(o);\n}\n",
+			callee: "createHash", index: 0,
+			want: []CallArgument{property("a", literalValue("1"))},
+		},
+		{
+			name: "parentheses", language: javascriptLanguage(t), file: "a.js",
+			source: jsImports + "crypto.createHash(({ a: 1 }));\n",
+			callee: "createHash", index: 0,
+			want: []CallArgument{property("a", literalValue("1"))},
+		},
+		{
+			name: "function that returns an object", language: javascriptLanguage(t), file: "a.js",
+			source: jsImports + "crypto.createHash(() => ({ a: 1 }));\n",
+			callee: "createHash", index: 0,
+		},
+		{
+			name: "typescript as", language: typescriptLanguage(t), file: "a.ts",
+			source: tsImports + "const bits: number = 2048;\ncrypto.generateKeyPairSync('rsa', { modulusLength: bits } as any);\n",
+			callee: "generateKeyPairSync", index: 1,
+			want: []CallArgument{property("modulusLength", literalValue("2048"))},
+		},
+		{
+			name: "typescript satisfies in a variable", language: typescriptLanguage(t), file: "a.ts",
+			source: tsImports + "const opts = { modulusLength: 2048 } satisfies Options;\ncrypto.generateKeyPairSync('rsa', opts);\n",
+			callee: "generateKeyPairSync", index: 1,
+			want: []CallArgument{property("modulusLength", literalValue("2048"))},
+		},
+		{
+			name: "python dictionary", language: pythonLanguage(t), file: "a.py",
+			source: pyImports + "jwt.encode({\"alg\": \"HS256\", 1: 'one', k: 2, **extra})\n",
+			callee: "jwt//encode", index: 0,
+			want: []CallArgument{property("alg", literalValue(`"HS256"`)), property("1", literalValue("'one'"))},
+		},
+		{
+			name: "python keyword with a dictionary in a variable", language: pythonLanguage(t), file: "a.py",
+			source: pyImports + "headers = {'alg': 'none'}\njwt.encode(p, k, headers=headers)\n",
+			callee: "jwt//encode", index: 2,
+			want: []CallArgument{property("alg", literalValue("'none'"))},
+		},
+		{
+			name: "python spread of a dictionary in a variable", language: pythonLanguage(t), file: "a.py",
+			source: pyImports + "base = {'typ': 'JWT'}\njwt.encode({'alg': 'HS256', **base})\n",
+			callee: "jwt//encode", index: 0,
+			want: []CallArgument{property("alg", literalValue("'HS256'")), property("typ", literalValue("'JWT'"))},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cg := buildAndClose(t, tc.language, tc.file, tc.source)
+			args := argumentsOf(t, cg, tc.callee)
+			require.Greater(t, len(args), tc.index)
+			assert.Equal(t, tc.want, args[tc.index].Properties)
+		})
+	}
+}
+
+func TestObjectArgumentKeepsItsEdges(t *testing.T) {
+	cases := []struct {
+		name    string
+		source  string
+		caller  string
+		callees []string
+	}{
+		{name: "call in a property value", source: "f({ a: g(), b: { c: h() } });\n", caller: "a.js", callees: []string{"a.js//g", "a.js//h", "a.js//f"}},
+		{name: "method of an object", source: "const api = { run() { helper(); } };\napi.run();\n", caller: "a.js//api//run", callees: []string{"a.js//api//run//helper"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cg := buildAndClose(t, javascriptLanguage(t), "a.js", tc.source)
+			assert.Equal(t, tc.callees, calleesOf(cg, tc.caller))
+			assert.Empty(t, cg.Truncations())
+		})
+	}
+}
+
+func TestObjectPropertiesStopAtTheModellingLimits(t *testing.T) {
+	var wide strings.Builder
+	wide.WriteString("f({ ")
+	for i := range maxArgumentProperties + 1 {
+		fmt.Fprintf(&wide, "p%d: %d, ", i, i)
+	}
+	wide.WriteString("});\n")
+
+	cg := buildAndClose(t, javascriptLanguage(t), "a.js", wide.String())
+	properties := argumentsOf(t, cg, "f")[0].Properties
+	require.Len(t, properties, maxArgumentProperties)
+	assert.Equal(t, "p0", properties[0].Name)
+	assert.Equal(t, "p63", properties[63].Name)
+	assert.Empty(t, cg.Truncations(), "a modelling limit records no truncation")
+
+	cg = buildAndClose(t, javascriptLanguage(t), "a.js", "f({ a: { b: { c: { d: 1 } } } });\n")
+	properties = argumentsOf(t, cg, "f")[0].Properties
+	require.Len(t, properties, 1)
+	require.Len(t, properties[0].Properties, 1)
+	require.Len(t, properties[0].Properties[0].Properties, 1)
+	assert.Equal(t, "c", properties[0].Properties[0].Properties[0].Name)
+	assert.Nil(t, properties[0].Properties[0].Properties[0].Properties, "the fourth level is dropped")
+	assert.Empty(t, cg.Truncations(), "a modelling limit records no truncation")
+}
+
+func TestObjectsOfAFileStopAtTheirLimit(t *testing.T) {
+	var source strings.Builder
+	for i := range maxOverlayObjects + 1 {
+		fmt.Fprintf(&source, "const o%d = { a: %d };\n", i, i)
+	}
+	fmt.Fprintf(&source, "f(o0);\ng(o%d);\n", maxOverlayObjects)
+
+	cg := buildAndClose(t, javascriptLanguage(t), "a.js", source.String())
+
+	assert.Equal(t, []TruncationKind{TruncationLocalValues}, truncationKinds(cg))
+	assert.Equal(t, []CallArgument{property("a", literalValue("0"))}, argumentsOf(t, cg, "f")[0].Properties)
+	assert.Nil(t, argumentsOf(t, cg, "g")[0].Properties)
+}
+
+func TestProperty(t *testing.T) {
+	alg := property("alg", literalValue("'HS256'"))
+	argument := CallArgument{Properties: []CallArgument{alg, property("alg", literalValue("'none'"))}}
+
+	got, found := argument.Property("alg")
+	assert.True(t, found)
+	assert.Equal(t, alg, got, "the first property of the name wins")
+	_, found = argument.Property("typ")
+	assert.False(t, found)
+}
+
+func TestPropertiesJSON(t *testing.T) {
+	arguments := []CallArgument{
+		{Values: []ArgumentValue{literalValue("'rsa'")}},
+		{Values: []ArgumentValue{}, Properties: []CallArgument{property("modulusLength", literalValue("2048"))}},
+	}
+	data, err := json.Marshal(arguments)
+	require.NoError(t, err)
+
+	var fields []map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(data, &fields))
+	require.Len(t, fields, 2)
+	assert.NotContains(t, fields[0], "Properties")
+	assert.Contains(t, fields[1], "Properties")
+
+	var decoded []CallArgument
+	require.NoError(t, json.Unmarshal(data, &decoded))
+	assert.Equal(t, arguments, decoded)
+}
+
+func TestParameterHidesAnOuterObject(t *testing.T) {
+	cases := []struct {
+		name     string
+		language core.Language
+		file     string
+		source   string
+	}{
+		{name: "javascript function", language: javascriptLanguage(t), file: "a.js", source: "const o = { a: 1 };\nfunction g(o) {\n  f(o);\n}\n"},
+		{name: "javascript arrow with one parameter", language: javascriptLanguage(t), file: "a.js", source: "const o = { a: 1 };\nconst g = o => f(o);\n"},
+		{name: "javascript default value", language: javascriptLanguage(t), file: "a.js", source: "const o = { a: 1 };\nfunction g(o = {}) {\n  f(o);\n}\n"},
+		{name: "typescript typed parameter", language: typescriptLanguage(t), file: "a.ts", source: "const o = { a: 1 };\nfunction g(o: Options) {\n  f(o);\n}\n"},
+		{name: "python parameter", language: pythonLanguage(t), file: "a.py", source: "o = {'a': 1}\ndef g(o):\n    f(o)\n"},
+		{name: "python typed parameter with a default", language: pythonLanguage(t), file: "a.py", source: "o = {'a': 1}\ndef g(o: dict = None):\n    f(o)\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cg := buildAndClose(t, tc.language, tc.file, tc.source)
+			assert.Nil(t, argumentsOf(t, cg, "f")[0].Properties)
+		})
+	}
+
+	cg := buildAndClose(t, javascriptLanguage(t), "a.js", "const o = { a: 1 };\nfunction g(p) {\n  f(o);\n}\n")
+	assert.Equal(t, []CallArgument{property("a", literalValue("1"))}, argumentsOf(t, cg, "f")[0].Properties, "another parameter hides nothing")
+}

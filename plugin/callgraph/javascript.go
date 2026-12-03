@@ -31,8 +31,16 @@ func ecmascriptProfile(code, signatureFallback core.LanguageCode) languageProfil
 		literals: map[string]bool{
 			"false": true, "null": true, "number": true, "string": true, "true": true, "undefined": true,
 		},
-		collections: map[string]bool{"array": true, "object": true},
-		ignored:     map[string]bool{"comment": true, "import": true, "import_statement": true},
+		collections: map[string]bool{"array": true},
+		objects: map[string]objectShape{
+			"object": {
+				pair: "pair", key: named("key"), value: named("value"),
+				keys:      map[string]bool{"property_identifier": true, "number": true},
+				shorthand: "shorthand_property_identifier",
+				spread:    "spread_element",
+			},
+		},
+		ignored: map[string]bool{"comment": true, "import": true, "import_statement": true},
 		reachable: map[string]bool{
 			"program":                        true,
 			"class_declaration":              true,
@@ -98,6 +106,7 @@ var ecmascriptProcessors = map[string]nodeProcessor{
 	"member_expression":          memberExpressionProcessor,
 	"method_definition":          jsMethodDefinitionProcessor,
 	"new_expression":             jsNewExpressionProcessor,
+	"object":                     objectLiteralProcessor,
 	"ternary_expression":         ternaryExpressionProcessor,
 	"variable_declarator":        variableDeclaratorProcessor,
 	"abstract_class_declaration": classDefinitionProcessor,

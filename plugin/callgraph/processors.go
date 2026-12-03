@@ -28,6 +28,11 @@ type processorMetadata struct {
 
 type processorResult struct {
 	ImmediateAssignments []*assignmentNode
+
+	// Properties are the properties of an object literal or a dictionary.
+	// A parent gives them on only when its value is the object, as for
+	// parentheses.
+	Properties []CallArgument
 }
 
 func newProcessorResult() processorResult {
@@ -117,8 +122,14 @@ func processChildrenWith(node *sitter.Node, treeData []byte, currentNamespace st
 		if callGraph.stopped() {
 			break
 		}
-		result := process(node.Child(i), treeData, currentNamespace, callGraph, childMetadata)
+		child := node.Child(i)
+		result := process(child, treeData, currentNamespace, callGraph, childMetadata)
 		childrenResults.addResults(result)
+		if result.Properties != nil || childrenResults.Properties != nil {
+			if _, transparent := callGraph.profile.transparent[node.Type()]; transparent && child.IsNamed() {
+				childrenResults.Properties = result.Properties
+			}
+		}
 	}
 
 	return childrenResults
@@ -302,6 +313,7 @@ func assignmentProcessor(node *sitter.Node, treeData []byte, currentNamespace st
 	}
 
 	result := processNode(rightNode, treeData, currentNamespace, callGraph, metadata)
+	callGraph.recordProperties(leftNode, rightNode, result, treeData, currentNamespace)
 	for _, assigneeNode := range assigneeNodes {
 		for _, immediateAssignment := range result.ImmediateAssignments {
 			callGraph.assignmentGraph.addAssignment(assigneeNode.Namespace, nil, immediateAssignment.Namespace, nil)
@@ -374,6 +386,7 @@ func resolveCallArguments(argumentsListNode *sitter.Node, treeData []byte, curre
 
 		argument := callGraph.assignmentGraph.argumentOf(callGraph.valuesOf(valueNode, childProcessorResult, treeData, currentNamespace))
 		argument.Name = name
+		argument.Properties = callGraph.propertiesOf(valueNode, childProcessorResult, treeData, currentNamespace)
 		result = append(result, argument)
 	}
 
@@ -409,8 +422,15 @@ func searchSymbolInScopeChain(symbol string, currentNamespace string, callGraph 
 // lookup finds symbol in the scope chain of currentNamespace, as
 // searchSymbolInScopeChain does.
 func (ag *assignmentGraph) lookup(symbol string, currentNamespace string) (*assignmentNode, bool) {
+	return lookupScope(ag.Assignments, symbol, currentNamespace)
+}
+
+// lookupScope finds symbol in the scope chain of currentNamespace in a map
+// keyed by namespace.
+func lookupScope[T any](keys map[string]T, symbol string, currentNamespace string) (T, bool) {
 	if symbol == "" {
-		return nil, false
+		var none T
+		return none, false
 	}
 
 	// scopes holds the end of each scope of the chain, from the outermost:
@@ -432,12 +452,12 @@ func (ag *assignmentGraph) lookup(symbol string, currentNamespace string) (*assi
 	var keyArray [256]byte
 	for i := len(scopes) - 1; i >= 0; i-- {
 		key := append(append(append(keyArray[:0], currentNamespace[:scopes[i]]...), namespaceSeparator...), symbol...)
-		if node, exists := ag.Assignments[string(key)]; exists {
-			return node, true
+		if value, exists := keys[string(key)]; exists {
+			return value, true
 		}
 	}
-	node, exists := ag.Assignments[symbol]
-	return node, exists
+	value, exists := keys[symbol]
+	return value, exists
 }
 
 // variableDeclaratorProcessor assigns the values of the initializer to the
@@ -451,14 +471,13 @@ func variableDeclaratorProcessor(declaratorNode *sitter.Node, treeData []byte, c
 
 	declaredValueNode := declaratorNode.ChildByFieldName("value")
 	if declaredValueNode != nil {
-		accumulatedResult.addResults(
-			processNode(declaredValueNode, treeData, currentNamespace, callGraph, metadata),
-		)
+		accumulatedResult = processNode(declaredValueNode, treeData, currentNamespace, callGraph, metadata)
 	}
 
 	declaredVariableNode := declaratorNode.ChildByFieldName("name")
 	if declaredVariableNode != nil {
 		declaredVariableNamespace := currentNamespace + namespaceSeparator + declaredVariableNode.Content(treeData)
+		callGraph.recordProperties(declaredVariableNode, declaredValueNode, accumulatedResult, treeData, currentNamespace)
 
 		for _, immediateAssignment := range accumulatedResult.ImmediateAssignments {
 			callGraph.assignmentGraph.addAssignment(
@@ -502,6 +521,7 @@ func processFunctionBody(function *sitter.Node, treeData []byte, namespace strin
 		return newProcessorResult()
 	}
 
+	callGraph.hideOuterObjects(function, treeData, namespace)
 	metadata.insideFunction = true
 	metadata.insideClass = false
 	return processNode(body, treeData, namespace, callGraph, metadata)
@@ -523,4 +543,127 @@ func (cg *CallGraph) unwrap(node *sitter.Node) *sitter.Node {
 		node = node.NamedChild(0)
 	}
 	return node
+}
+
+// objectLiteralProcessor processes each member of an object literal or a
+// dictionary one time, as skipResultsProcessor does, and gives the
+// properties of the object. A pair with a plain key gives a property with
+// the values of its value. A shorthand reads the name, and a spread of a
+// name copies the properties that the name holds. A computed key and a
+// method give no property. The object gives no value.
+func objectLiteralProcessor(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
+	result := newProcessorResult()
+	if node == nil {
+		return result
+	}
+	shape := callGraph.profile.objects[node.Type()]
+	var properties []CallArgument
+	add := func(property ...CallArgument) {
+		properties = append(properties, property[:min(len(property), maxArgumentProperties-len(properties))]...)
+	}
+
+	processChildrenWith(node, treeData, currentNamespace, callGraph, metadata, func(member *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
+		switch member.Type() {
+		case shape.pair:
+			value := shape.value.of(member)
+			var valueResult processorResult
+			memberResult := processChildrenWith(member, treeData, currentNamespace, callGraph, metadata, func(part *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
+				partResult := processNode(part, treeData, currentNamespace, callGraph, metadata)
+				if value != nil && part.Equal(value) {
+					valueResult = partResult
+				}
+				return partResult
+			})
+			if name, ok := callGraph.profile.propertyName(shape, shape.key.of(member), treeData); ok && value != nil {
+				add(callGraph.property(name, value, valueResult, treeData, currentNamespace))
+			}
+			return memberResult
+		case shape.shorthand:
+			add(callGraph.shorthandProperty(member, treeData, currentNamespace))
+		case shape.spread:
+			if spread := callGraph.unwrap(member.NamedChild(0)); spread != nil && spread.Type() == "identifier" {
+				add(callGraph.locals.propertiesOf(spread.Content(treeData), currentNamespace)...)
+			}
+		}
+		return processNode(member, treeData, currentNamespace, callGraph, metadata)
+	})
+
+	result.Properties = properties
+	return result
+}
+
+// property makes the property of a key and its value. A value that is an
+// object gives its properties, one level less deep.
+func (cg *CallGraph) property(name string, value *sitter.Node, result processorResult, treeData []byte, currentNamespace string) CallArgument {
+	property := cg.assignmentGraph.argumentOf(cg.valuesOf(value, result, treeData, currentNamespace))
+	property.Name = name
+	property.Properties = withinDepth(cg.propertiesOf(value, result, treeData, currentNamespace), maxPropertyDepth-1)
+	return property
+}
+
+// shorthandProperty makes the property of a shorthand, as modulusLength in
+// { modulusLength }, from the binding of the name. A name with no binding
+// gives a property with no value, and adds no node.
+func (cg *CallGraph) shorthandProperty(shorthand *sitter.Node, treeData []byte, currentNamespace string) CallArgument {
+	name := shorthand.Content(treeData)
+	property := CallArgument{Name: name, Values: []ArgumentValue{}}
+	if binding, ok := searchSymbolInScopeChain(name, currentNamespace, cg); ok {
+		property.Values = cg.assignmentGraph.argumentOf(cg.assignmentGraph.resolve(binding.Namespace)).Values
+	}
+	property.Properties = withinDepth(cg.locals.propertiesOf(name, currentNamespace), maxPropertyDepth-1)
+	return property
+}
+
+// propertiesOf returns the properties of an expression and the result of
+// its processor: the properties of an object literal, or the properties
+// that a local name holds.
+func (cg *CallGraph) propertiesOf(expression *sitter.Node, result processorResult, treeData []byte, currentNamespace string) []CallArgument {
+	if result.Properties != nil {
+		return result.Properties
+	}
+	if expression = cg.unwrap(expression); expression != nil && expression.Type() == "identifier" {
+		return cg.locals.propertiesOf(expression.Content(treeData), currentNamespace)
+	}
+	return nil
+}
+
+// recordProperties records the properties of the value of a declaration
+// or an assignment under the name, so that an argument that is the name
+// reads them. A name that is no identifier records nothing.
+func (cg *CallGraph) recordProperties(name, value *sitter.Node, result processorResult, treeData []byte, currentNamespace string) {
+	if name == nil || name.Type() != "identifier" {
+		return
+	}
+	if properties := cg.propertiesOf(value, result, treeData, currentNamespace); properties != nil {
+		cg.overlay().record(currentNamespace+namespaceSeparator+name.Content(treeData), name, properties)
+	}
+}
+
+// withinDepth returns the properties with at most levels of nesting. It
+// returns the same slice when the properties are within the depth.
+func withinDepth(properties []CallArgument, levels int) []CallArgument {
+	if propertyDepth(properties) <= levels {
+		return properties
+	}
+	if levels <= 0 {
+		return nil
+	}
+	trimmed := make([]CallArgument, len(properties))
+	for i, property := range properties {
+		property.Properties = withinDepth(property.Properties, levels-1)
+		trimmed[i] = property
+	}
+	return trimmed
+}
+
+// propertyDepth returns the levels of nesting of the properties.
+func propertyDepth(properties []CallArgument) int {
+	if len(properties) == 0 {
+		return 0
+	}
+	depth := 0
+	for _, property := range properties {
+		depth = max(depth, propertyDepth(property.Properties))
+	}
+	return depth + 1
 }

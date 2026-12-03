@@ -106,10 +106,40 @@ type languageProfile struct {
 	// argument that names it, as call_user_func of PHP.
 	callables map[string]int
 
+	// objects are the node types of an object literal or a dictionary,
+	// whose members are properties of an argument.
+	objects map[string]objectShape
+
 	// bindFileValues binds the names that the top level of a file sets,
 	// before the walk, so that a use before the declaration reads them. It
 	// can be nil.
 	bindFileValues func(root *sitter.Node, treeData []byte, callGraph *CallGraph)
+}
+
+// objectShape names the parts of an object literal. pair is the node type
+// of a key and its value, keys are the node types of a key whose text is
+// its name, as a number. A string key is a name too. shorthand is the node
+// type of a name that is its own key, as { modulusLength }, and spread of
+// a name whose properties the object copies, as ...opts or **opts.
+type objectShape struct {
+	pair       string
+	key, value childRef
+	keys       map[string]bool
+	shorthand  string
+	spread     string
+}
+
+// propertyName returns the name of a property key: the text of a plain
+// key or the content of a string with no escape. A computed key has no
+// name.
+func (p *languageProfile) propertyName(shape objectShape, key *sitter.Node, treeData []byte) (string, bool) {
+	if key == nil {
+		return "", false
+	}
+	if shape.keys[key.Type()] {
+		return key.Content(treeData), true
+	}
+	return p.memberName(key, treeData)
 }
 
 // childPosition picks the named child that gives the value of a node.

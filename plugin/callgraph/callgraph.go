@@ -27,12 +27,29 @@ const (
 // no place.
 type CallArgument struct {
 	// Name is the keyword of a keyword argument, as key_size in
-	// f(key_size=2048). It is empty for a positional argument.
+	// f(key_size=2048), or the key of a property. It is empty for a
+	// positional argument.
 	Name string `json:",omitempty"`
 
 	// Values are the terminal values that the argument resolves to. An
 	// argument can resolve to more than one value, as a after a = 1 and a = 2.
 	Values []ArgumentValue
+
+	// Properties are the members of an object literal or a dictionary that
+	// the argument is, or that the name in the argument holds, as
+	// modulusLength in f('rsa', { modulusLength: 2048 }). It is nil for any
+	// other argument. Each property is a CallArgument with a Name.
+	Properties []CallArgument `json:",omitempty"`
+}
+
+// Property returns the first property with the name.
+func (a CallArgument) Property(name string) (CallArgument, bool) {
+	for _, property := range a.Properties {
+		if property.Name == name {
+			return property, true
+		}
+	}
+	return CallArgument{}, false
 }
 
 // FindArgument returns the argument that a call binds to a parameter: the
