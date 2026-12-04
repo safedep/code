@@ -446,7 +446,9 @@ func assignmentProcessor(node *sitter.Node, treeData []byte, currentNamespace st
 }
 
 // ternaryExpressionProcessor gives the values of both branches. The
-// condition gives no value.
+// condition gives no value. It takes no depth step, unlike processOperands,
+// so a chain of nested ternaries in generated code keeps its calls past
+// maxProcessingDepth.
 func ternaryExpressionProcessor(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
 	if node == nil {
 		return newProcessorResult()
@@ -841,10 +843,11 @@ func (cg *CallGraph) valueChild(node *sitter.Node) *sitter.Node {
 	}
 	count := int(node.NamedChildCount())
 	for i := range count {
+		index := i
 		if position == lastChild {
-			i = count - 1 - i
+			index = count - 1 - i
 		}
-		if child := node.NamedChild(i); !cg.profile.ignored[child.Type()] {
+		if child := node.NamedChild(index); !cg.profile.ignored[child.Type()] {
 			return child
 		}
 	}

@@ -74,6 +74,14 @@ func calleesOf(cg *CallGraph, caller string) []string {
 	return callees
 }
 
+func TestNestedTernariesKeepTheirCalls(t *testing.T) {
+	source := "function f(x) { return " + strings.Repeat("x ? 1 : ", maxProcessingDepth+10) + "deep(); }\n"
+	cg := buildAndClose(t, javascriptLanguage(t), "a.js", source)
+
+	assert.Equal(t, []string{"a.js//f//deep"}, calleesOf(cg, "a.js//f"))
+	assert.Empty(t, cg.Truncations())
+}
+
 func TestLimitNodesStopsTheGraphWithNoPanic(t *testing.T) {
 	var source strings.Builder
 	for i := range 60_000 {

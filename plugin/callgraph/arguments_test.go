@@ -658,6 +658,12 @@ func TestObjectArgumentHasProperties(t *testing.T) {
 			want: []CallArgument{property("modulusLength", literalValue("1024"))},
 		},
 		{
+			name: "object in parentheses between two comments", language: javascriptLanguage(t), file: "a.js",
+			source: jsImports + "crypto.generateKeyPairSync('rsa', (/* a */ { modulusLength: 1024 } /* b */));\n",
+			callee: "generateKeyPairSync", index: 1,
+			want: []CallArgument{property("modulusLength", literalValue("1024"))},
+		},
+		{
 			name: "object at the end of a sequence before a comment", language: javascriptLanguage(t), file: "a.js",
 			source: jsImports + "crypto.generateKeyPairSync('rsa', (0, { modulusLength: 1024 } /* key size */));\n",
 			callee: "generateKeyPairSync", index: 1,
