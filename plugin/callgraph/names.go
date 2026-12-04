@@ -51,14 +51,15 @@ func (cg *CallGraph) recordWrite(namespace string, scope scopeID, value *sitter.
 }
 
 // unknownValue reports that a written value is one that the file cannot
-// know: the result of a function of the file, a computed value, or a choice
-// that gives no value, as flag ? bits : 2048 after bits /= 4. The choice
-// reads the writes that come before it, as an argument does.
+// know: the result of a function of the file, a computed value, or a value
+// that gives no value as an argument, as bits or flag ? bits : 2048 after
+// bits /= 4. The value reads the writes that come before it, as an argument
+// does.
 func (cg *CallGraph) unknownValue(value *sitter.Node, result processorResult, treeData []byte, currentNamespace string, scope scopeID) bool {
 	if _, computed := cg.computedValues(cg.unwrap(value), treeData); computed || len(result.ImmediateAssignments) == 0 {
 		return true
 	}
-	return result.operands != nil && len(cg.valuesOf(value, result, treeData, currentNamespace, scope)) == 0
+	return len(cg.valuesOf(value, result, treeData, currentNamespace, scope)) == 0
 }
 
 // compoundWriteProcessor makes the name that a compound assignment or an

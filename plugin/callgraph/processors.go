@@ -556,16 +556,20 @@ func resolveCallArguments(argumentsListNode *sitter.Node, treeData []byte, curre
 }
 
 // valuesOf returns the terminal values of an argument, a property or a
-// field from its expression and the result of its processor. A qualified
-// name of the profile gives the value of qualifiedValues. An operator that
-// computes a new value gives the value of computedValues. A local name that
-// the overlay holds gives the values of the overlay, and a name of the
-// assignment graph the values of boundValues. A choice gives the values of
-// each operand, as the operand gives them in an argument, and gives no value
-// when one operand gives none: a choice with a branch of unknown value can
-// take that branch.
+// field from its expression and the result of its processor. An operator
+// that gives the value of its operand, as +bits, gives the values of the
+// operand. A qualified name of the profile gives the value of
+// qualifiedValues. An operator that computes a new value gives the value of
+// computedValues. A local name that the overlay holds gives the values of
+// the overlay, and a name of the assignment graph the values of
+// boundValues. A choice gives the values of each operand, as the operand
+// gives them in an argument, and gives no value when one operand gives
+// none: a choice with a branch of unknown value can take that branch.
 func (cg *CallGraph) valuesOf(expression *sitter.Node, result processorResult, treeData []byte, currentNamespace string, scope scopeID) []*assignmentNode {
 	expression = cg.unwrap(expression)
+	for depth := 0; expression != nil && cg.profile.passesValue(expression) && depth <= maxMemberExpressionDepth; depth++ {
+		expression = cg.unwrap(expression.NamedChild(int(expression.NamedChildCount()) - 1))
+	}
 	if values, ok := cg.qualifiedValues(expression, treeData, currentNamespace); ok {
 		return values
 	}
