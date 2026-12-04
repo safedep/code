@@ -170,8 +170,8 @@ func processChildrenWith(node *sitter.Node, treeData []byte, currentNamespace st
 		child := node.Child(i)
 		result := process(child, treeData, currentNamespace, callGraph, childMetadata)
 		childrenResults.addResults(result)
-		if result.object != nil || childrenResults.object != nil {
-			if _, transparent := callGraph.profile.transparent[node.Type()]; transparent && child.IsNamed() {
+		if result.object != nil {
+			if value := callGraph.valueChild(node); value != nil && child.Equal(value) {
 				childrenResults.object = result.object
 			}
 		}
@@ -727,17 +727,32 @@ func processFunctionBody(function *sitter.Node, treeData []byte, namespace strin
 // unwrap returns the node that gives the value of node, as fn for the
 // sequence in (0, fn)().
 func (cg *CallGraph) unwrap(node *sitter.Node) *sitter.Node {
-	transparent := cg.profile.transparent
-	for depth := 0; node != nil && node.NamedChildCount() > 0 && depth <= maxMemberExpressionDepth; depth++ {
-		position, ok := transparent[node.Type()]
-		if !ok {
+	for depth := 0; node != nil && depth <= maxMemberExpressionDepth; depth++ {
+		value := cg.valueChild(node)
+		if value == nil {
 			break
 		}
-		if position == lastChild {
-			node = node.NamedChild(int(node.NamedChildCount()) - 1)
-			continue
-		}
-		node = node.NamedChild(0)
+		node = value
 	}
 	return node
+}
+
+// valueChild returns the named child that gives the value of a transparent
+// node, or nil for any other node. A comment gives no value, as in
+// (x /* why */).
+func (cg *CallGraph) valueChild(node *sitter.Node) *sitter.Node {
+	position, ok := cg.profile.transparent[node.Type()]
+	if !ok {
+		return nil
+	}
+	count := int(node.NamedChildCount())
+	for i := range count {
+		if position == lastChild {
+			i = count - 1 - i
+		}
+		if child := node.NamedChild(i); !cg.profile.ignored[child.Type()] {
+			return child
+		}
+	}
+	return nil
 }

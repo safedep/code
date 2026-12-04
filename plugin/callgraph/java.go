@@ -71,6 +71,7 @@ var javaProfile = languageProfile{
 	members: map[string]memberShape{
 		"method_invocation": {object: named("object"), name: named("name")},
 	},
+	transparent:     map[string]childPosition{"parenthesized_expression": firstChild},
 	argumentList:    "argument_list",
 	unary:           map[string]bool{"unary_expression": true},
 	binary:          map[string]bool{"binary_expression": true},
