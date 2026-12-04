@@ -56,6 +56,7 @@ var goProfile = languageProfile{
 	members: map[string]memberShape{
 		"selector_expression": {object: named("operand"), name: named("field")},
 	},
+	unary:            map[string]bool{"unary_expression": true},
 	argumentList:     "argument_list",
 	functionLiterals: map[string]bool{"func_literal": true},
 	valueRoots:       map[string]bool{"call_expression": true, "composite_literal": true, "unary_expression": true, "type_assertion_expression": true},
@@ -592,20 +593,22 @@ func goFieldName(key *sitter.Node, treeData []byte) string {
 	return ""
 }
 
-// goUnaryProcessor gives the values of the operand of &, * and +, as
-// crypto//tls//Config for &tls.Config{}. An operator that changes the
-// value gives no value, as ! in !secure, - in -1, ^ in ^mask, or <- in <-ch.
+// goUnaryProcessor gives the value of a unary operator as unaryValues
+// does, so a local name that the operator sets gets it too: the values of
+// the operand of &, * and +, as crypto//tls//Config for &tls.Config{}, a
+// negative literal for -1, and no value for !secure, ^mask, -x or <-ch.
 func goUnaryProcessor(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
 	if node == nil {
 		return newProcessorResult()
 	}
-	if operator := node.ChildByFieldName("operator"); operator != nil {
-		switch operator.Type() {
-		case "&", "*", "+":
-			return emptyProcessor(node, treeData, currentNamespace, callGraph, metadata)
-		}
+	values, changed := callGraph.unaryValues(node, treeData)
+	if !changed {
+		return emptyProcessor(node, treeData, currentNamespace, callGraph, metadata)
 	}
-	return skipResultsProcessor(node, treeData, currentNamespace, callGraph, metadata)
+	skipResultsProcessor(node, treeData, currentNamespace, callGraph, metadata)
+	result := newProcessorResult()
+	result.addAssignments(values...)
+	return result
 }
 
 // goSelectorProcessor gives the value of a selector in a value position. A

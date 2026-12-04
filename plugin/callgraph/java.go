@@ -22,23 +22,30 @@ var javaProfile = languageProfile{
 	builtins:        langcode.Builtins(langcode.Java),
 	processors: map[string]nodeProcessor{
 		"assignment_expression":           assignmentProcessor,
+		"catch_formal_parameter":          javaDeclarationProcessor,
 		"class_declaration":               javaClassProcessor,
 		"compact_constructor_declaration": javaConstructorProcessor,
 		"constructor_declaration":         javaConstructorProcessor,
 		"enum_constant":                   enumConstantProcessor,
+		"enhanced_for_statement":          javaDeclarationProcessor,
 		"enum_declaration":                javaClassProcessor,
 		"explicit_constructor_invocation": explicitConstructorInvocationProcessor,
+		"instanceof_expression":           javaDeclarationProcessor,
 		"interface_declaration":           javaClassProcessor,
+		"lambda_expression":               javaDeclarationProcessor,
 		"local_variable_declaration":      localVariableDeclarationProcessor,
 		"method_reference":                skippedProcessor,
 		"method_declaration":              javaMethodDeclarationProcessor,
 		"method_invocation":               methodInvocationProcessor,
 		"object_creation_expression":      objectCreationExpressionProcessor,
 		"record_declaration":              javaClassProcessor,
+		"record_pattern_component":        javaDeclarationProcessor,
+		"resource":                        javaDeclarationProcessor,
 		"scoped_type_identifier":          scopedIdentifierProcessor,
 		"ternary_expression":              ternaryExpressionProcessor,
 		"type_arguments":                  skippedProcessor,
 		"type_identifier":                 skippedProcessor,
+		"type_pattern":                    javaDeclarationProcessor,
 		"variable_declarator":             variableDeclaratorProcessor,
 	},
 	literals: map[string]bool{
@@ -64,6 +71,7 @@ var javaProfile = languageProfile{
 		"method_invocation": {object: named("object"), name: named("name")},
 	},
 	argumentList:    "argument_list",
+	unary:           map[string]bool{"unary_expression": true},
 	qualifiedValues: javaQualifiedValues,
 }
 
@@ -194,7 +202,7 @@ func javaMethodDeclarationProcessor(node *sitter.Node, treeData []byte, currentN
 	if name := node.ChildByFieldName("name"); name != nil {
 		namespace := currentNamespace + namespaceSeparator + name.Content(treeData)
 		callGraph.recordTypeParameters(namespace, node, treeData)
-		callGraph.recordParameterTypes(namespace, node, treeData)
+		callGraph.recordParameterTypes(namespace, node, parameterDeclaration, treeData)
 	}
 	return functionDefinitionProcessor(node, treeData, currentNamespace, callGraph, metadata)
 }
@@ -207,7 +215,7 @@ func javaConstructorProcessor(node *sitter.Node, treeData []byte, currentNamespa
 	}
 	namespace := callGraph.defineConstructor(currentNamespace, node)
 	callGraph.recordTypeParameters(namespace, node, treeData)
-	callGraph.recordParameterTypes(namespace, node, treeData)
+	callGraph.recordParameterTypes(namespace, node, parameterDeclaration, treeData)
 	return processFunctionBody(node, treeData, namespace, callGraph, metadata)
 }
 
@@ -301,7 +309,7 @@ func localVariableDeclarationProcessor(declarationNode *sitter.Node, treeData []
 	if declarationNode == nil {
 		return newProcessorResult()
 	}
-	callGraph.recordDeclaratorTypes(currentNamespace, declarationNode, false, treeData)
+	callGraph.recordDeclaratorTypes(currentNamespace, declarationNode, localDeclaration, treeData)
 
 	declaratorNode := declarationNode.ChildByFieldName("declarator")
 	if declaratorNode != nil {
@@ -459,11 +467,11 @@ func receiverNamespaces(qualifier, currentNamespace string, callGraph *CallGraph
 // processAnonymousClassBody processes the members of an anonymous class in
 // the scope that creates it. The body of each method runs there too.
 func processAnonymousClassBody(body *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) {
-	callGraph.recordFieldTypes(currentNamespace, body, treeData)
+	callGraph.recordFieldTypes(currentNamespace, body, anonymousFieldDeclaration, treeData)
 	for _, member := range ts.NamedChildren(body) {
 		if member.Type() == "method_declaration" {
 			callGraph.recordTypeParameters(currentNamespace, member, treeData)
-			callGraph.recordParameterTypes(currentNamespace, member, treeData)
+			callGraph.recordParameterTypes(currentNamespace, member, localDeclaration, treeData)
 			processFunctionBody(member, treeData, currentNamespace, callGraph, metadata)
 			continue
 		}
@@ -534,260 +542,4 @@ func resolveQualifierObjectFieldaccess(invokedObjNode *sitter.Node, treeData []b
 	normalisedString := methodInvocationNormaliserRegexp.ReplaceAllString(invokedObjNode.Content(treeData), "")
 
 	return strings.ReplaceAll(normalisedString, ".", namespaceSeparator)
-}
-
-// declaredTypes holds the declared types of the names of a Java file: the
-// local variables, the parameters and the fields. A key is the namespace
-// of the call graph that declares the name and the name, as
-// A.java//A//run//g for a local of the method run and A.java//A//g for a
-// field of the class A. A lookup walks the namespace chain, so a local
-// hides a field. Block scope is not modelled: two declarations of one name
-// in one method, or in two overloads of it, give both types. Only the
-// receiver types of calls read the table, so no edge changes.
-//
-// The parameters and the fields of an anonymous class go to the namespace
-// that creates it, where its methods run.
-//
-// Known uncovered cases, which give no type: a var declaration, a lambda
-// or a catch parameter, and the variable of an enhanced for or of a
-// resource.
-type declaredTypes struct {
-	entries map[string]*declaredType
-
-	// names holds each declared name, so a call on any other name costs
-	// one lookup. typeParameters holds the keys of the type parameters of
-	// the classes and the methods, as A.java//A//T, and typeParameterNames
-	// their names.
-	names              map[string]bool
-	typeParameters     map[string]bool
-	typeParameterNames map[string]bool
-
-	// full marks a table past maxOverlayNodes entries. A declaration past
-	// the limit is lost, so an outer name could answer for it, and the
-	// table gives no more type.
-	full bool
-}
-
-type declaredType struct {
-	types []string
-	field bool
-}
-
-func (cg *CallGraph) declaredTypes() *declaredTypes {
-	if cg.types == nil {
-		cg.types = &declaredTypes{
-			entries:            make(map[string]*declaredType),
-			names:              make(map[string]bool),
-			typeParameters:     make(map[string]bool),
-			typeParameterNames: make(map[string]bool),
-		}
-	}
-	return cg.types
-}
-
-// recordType adds the type that a declaration in namespace gives a name.
-// At most maxLocalValues types for one key: past it the key keeps the
-// first ones, as the limits of the model record nothing.
-func (cg *CallGraph) recordType(namespace string, nameNode, typeNode *sitter.Node, field bool, treeData []byte) {
-	if nameNode == nil || typeNode == nil {
-		return
-	}
-	typ := cg.javaTypeNamespace(typeNode, namespace, treeData)
-	if typ == "" {
-		return
-	}
-	t := cg.declaredTypes()
-	if t.full {
-		return
-	}
-	name := nameNode.Content(treeData)
-	key := namespace + namespaceSeparator + name
-	entry, exists := t.entries[key]
-	if !exists {
-		if len(t.entries) >= maxOverlayNodes {
-			t.full = true
-			cg.truncate(TruncationLocalValues, key, nameNode)
-			return
-		}
-		entry = &declaredType{field: field}
-		t.entries[key] = entry
-		t.names[name] = true
-	}
-	if len(entry.types) < maxLocalValues && !slices.Contains(entry.types, typ) {
-		entry.types = append(entry.types, typ)
-	}
-}
-
-// receiverTypes returns the declared types of the object of a call: a
-// name, or a field of this, as g in g.initialize(2048) or this.g in
-// this.g.initialize(2048).
-func (cg *CallGraph) receiverTypes(object *sitter.Node, currentNamespace string, treeData []byte) []string {
-	t := cg.types
-	if t == nil || t.full || object == nil {
-		return nil
-	}
-	fieldOnly := false
-	if object.Type() == "field_access" {
-		this := object.ChildByFieldName("object")
-		if this == nil || this.Type() != "this" {
-			return nil
-		}
-		object, fieldOnly = object.ChildByFieldName("field"), true
-	}
-	if object == nil || object.Type() != "identifier" {
-		return nil
-	}
-	name := object.Content(treeData)
-	if !t.names[name] {
-		return nil
-	}
-	var keyArray [256]byte
-	for namespace := currentNamespace; ; {
-		key := append(append(append(keyArray[:0], namespace...), namespaceSeparator...), name...)
-		if entry, ok := t.entries[string(key)]; ok && (entry.field || !fieldOnly) {
-			return slices.Clip(entry.types)
-		}
-		end := strings.LastIndex(namespace, namespaceSeparator)
-		if end < 0 {
-			return nil
-		}
-		namespace = namespace[:end]
-	}
-}
-
-// recordTypeParameters adds the type parameters of a class or a method,
-// as T in class Box<T>, so a name of that type gives no type.
-func (cg *CallGraph) recordTypeParameters(namespace string, declaration *sitter.Node, treeData []byte) {
-	parameters := declaration.ChildByFieldName("type_parameters")
-	if parameters == nil {
-		return
-	}
-	t := cg.declaredTypes()
-	for _, parameter := range ts.NamedChildren(parameters) {
-		if parameter.Type() != "type_parameter" || parameter.NamedChildCount() == 0 {
-			continue
-		}
-		name := parameter.NamedChild(0).Content(treeData)
-		t.typeParameters[namespace+namespaceSeparator+name] = true
-		t.typeParameterNames[name] = true
-	}
-}
-
-// typeParameter reports that a type parameter of namespace or of a
-// namespace around it has the name.
-func (t *declaredTypes) typeParameter(name, namespace string) bool {
-	if t == nil || !t.typeParameterNames[name] {
-		return false
-	}
-	var keyArray [256]byte
-	for {
-		key := append(append(append(keyArray[:0], namespace...), namespaceSeparator...), name...)
-		if t.typeParameters[string(key)] {
-			return true
-		}
-		end := strings.LastIndex(namespace, namespaceSeparator)
-		if end < 0 {
-			return false
-		}
-		namespace = namespace[:end]
-	}
-}
-
-// javaTypeNamespace returns the namespace of a declared class type, as
-// java//security//KeyPairGenerator for KeyPairGenerator when the file
-// imports it, or java//util//List for List<String>. A class that the file
-// does not import keeps its name. var, a type parameter, a primitive type
-// and an array type give none.
-func (cg *CallGraph) javaTypeNamespace(typeNode *sitter.Node, namespace string, treeData []byte) string {
-	if typeNode.Type() == "generic_type" && typeNode.NamedChildCount() > 0 {
-		typeNode = typeNode.NamedChild(0)
-	}
-	switch typeNode.Type() {
-	case "type_identifier":
-		name := typeNode.Content(treeData)
-		if name == "var" || cg.types.typeParameter(name, namespace) {
-			return ""
-		}
-		return cg.qualifiedTypeNamespace(name, namespace)
-	case "scoped_type_identifier":
-		return cg.qualifiedTypeNamespace(strings.ReplaceAll(fileindex.WithoutTypeArguments(typeNode.Content(treeData)), ".", namespaceSeparator), namespace)
-	}
-	return ""
-}
-
-// qualifiedTypeNamespace gives the first name of a qualified type its
-// value in the scope chain, as the namespace of its import.
-func (cg *CallGraph) qualifiedTypeNamespace(qualified, namespace string) string {
-	root, rest, qualifiedName := strings.Cut(qualified, namespaceSeparator)
-	binding, ok := searchSymbolInScopeChain(root, namespace, cg)
-	if !ok {
-		return qualified
-	}
-	targets := cg.assignmentGraph.resolve(binding.Namespace)
-	if len(targets) != 1 {
-		return qualified
-	}
-	if !qualifiedName {
-		return targets[0].Namespace
-	}
-	return targets[0].Namespace + namespaceSeparator + rest
-}
-
-// recordParameterTypes adds the types of the formal parameters of a method
-// or a constructor, whose body runs in namespace.
-func (cg *CallGraph) recordParameterTypes(namespace string, declaration *sitter.Node, treeData []byte) {
-	parameters := declaration.ChildByFieldName("parameters")
-	if parameters == nil {
-		return
-	}
-	for _, parameter := range ts.NamedChildren(parameters) {
-		if parameter.Type() == "formal_parameter" {
-			cg.recordType(namespace, parameter.ChildByFieldName("name"), parameter.ChildByFieldName("type"), false, treeData)
-		}
-	}
-}
-
-// recordDeclaratorTypes adds the type of each name of a local variable or
-// a field declaration, as g and h in KeyPairGenerator g, h.
-func (cg *CallGraph) recordDeclaratorTypes(namespace string, declaration *sitter.Node, field bool, treeData []byte) {
-	typeNode := declaration.ChildByFieldName("type")
-	if typeNode == nil {
-		return
-	}
-	for _, declarator := range ts.NamedChildren(declaration) {
-		if declarator.Type() == "variable_declarator" {
-			cg.recordType(namespace, declarator.ChildByFieldName("name"), typeNode, field, treeData)
-		}
-	}
-}
-
-// javaClassProcessor records the type parameters and the field types of a
-// class before it processes the class, so a method that the class declares
-// before a field reads the type of the field.
-func javaClassProcessor(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
-	if node == nil {
-		return newProcessorResult()
-	}
-	if name := node.ChildByFieldName("name"); name != nil {
-		classNamespace := currentNamespace + namespaceSeparator + name.Content(treeData)
-		callGraph.recordTypeParameters(classNamespace, node, treeData)
-		callGraph.recordFieldTypes(classNamespace, node.ChildByFieldName("body"), treeData)
-	}
-	return classDefinitionProcessor(node, treeData, currentNamespace, callGraph, metadata)
-}
-
-// recordFieldTypes adds the types of the fields of a class body. The
-// fields of an enum follow its constants.
-func (cg *CallGraph) recordFieldTypes(classNamespace string, body *sitter.Node, treeData []byte) {
-	if body == nil {
-		return
-	}
-	for _, member := range ts.NamedChildren(body) {
-		switch member.Type() {
-		case "field_declaration", "constant_declaration":
-			cg.recordDeclaratorTypes(classNamespace, member, true, treeData)
-		case "enum_body_declarations":
-			cg.recordFieldTypes(classNamespace, member, treeData)
-		}
-	}
 }

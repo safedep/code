@@ -21,13 +21,18 @@ const (
 
 // MatchedEvidence is one call that matched a condition. Site is the
 // position of the expression that makes the call, and Text its source.
+// ReceiverTypes are the declared types of the object of a Java call, as
+// java//security//KeyPairGenerator for g.initialize(2048) after
+// KeyPairGenerator g. A condition can match the call through one of them,
+// while Callee stays the callee as written, g//initialize.
 type MatchedEvidence struct {
-	Caller    *CallGraphNode
-	Callee    *CallGraphNode
-	Site      ast.NodePosition
-	Text      string
-	Kind      CallKind
-	Arguments []CallArgument
+	Caller        *CallGraphNode
+	Callee        *CallGraphNode
+	Site          ast.NodePosition
+	Text          string
+	Kind          CallKind
+	Arguments     []CallArgument
+	ReceiverTypes []string `json:",omitempty"`
 }
 
 type MatchedCondition struct {
@@ -97,17 +102,19 @@ func (sm *SignatureMatcher) MatchSignatures(cg *CallGraph) ([]SignatureMatchResu
 				Evidences: []MatchedEvidence{},
 			}
 
-			for _, item := range calls.lookup(profile.moduleNamespace(condition.Value)) {
+			for _, index := range calls.lookup(profile.moduleNamespace(condition.Value)) {
+				item := calls.results[index]
 				if !matchesArgumentConstraints(item, condition.Args, profile) {
 					continue
 				}
 				matchCondition.Evidences = append(matchCondition.Evidences, MatchedEvidence{
-					Caller:    item.Caller,
-					Callee:    calleeOf(item),
-					Site:      item.Site,
-					Text:      item.Text,
-					Kind:      item.Kind,
-					Arguments: item.Arguments,
+					Caller:        item.Caller,
+					Callee:        calleeOf(item),
+					Site:          item.Site,
+					Text:          item.Text,
+					Kind:          item.Kind,
+					Arguments:     item.Arguments,
+					ReceiverTypes: item.ReceiverTypes,
 				})
 			}
 
@@ -163,14 +170,14 @@ func newCallIndex(results []DfsResultItem) callIndex {
 	return ci
 }
 
-// lookup returns the results of namespace. A namespace that ends in //*,
-// as os//*, gives the results of every namespace below it, in key order.
-// Only the last segment can be a wildcard. A result that two keys hold
-// comes once.
-func (ci callIndex) lookup(namespace string) []DfsResultItem {
+// lookup returns the indexes in results of the results of namespace. A
+// namespace that ends in //*, as os//*, gives the results of every
+// namespace below it, in key order. Only the last segment can be a
+// wildcard. A result that two keys hold comes once.
+func (ci callIndex) lookup(namespace string) []int {
 	prefix, wildcard := strings.CutSuffix(namespace, namespaceSeparator+"*")
 	if !wildcard {
-		return ci.itemsOf(ci.items[namespace])
+		return ci.items[namespace]
 	}
 
 	prefix += namespaceSeparator
@@ -190,18 +197,7 @@ func (ci callIndex) lookup(namespace string) []DfsResultItem {
 			return duplicate
 		})
 	}
-	return ci.itemsOf(indexes)
-}
-
-func (ci callIndex) itemsOf(indexes []int) []DfsResultItem {
-	if len(indexes) == 0 {
-		return nil
-	}
-	items := make([]DfsResultItem, len(indexes))
-	for i, index := range indexes {
-		items[i] = ci.results[index]
-	}
-	return items
+	return indexes
 }
 
 // calleeOf returns the call graph node of a DFS result. A namespace that

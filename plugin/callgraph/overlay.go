@@ -383,9 +383,10 @@ func (cg *CallGraph) declareLocal(name *sitter.Node, treeData []byte, currentNam
 const maxPatternDepth = 8
 
 // declaredNames returns the names that a parameter list, a parameter or a
-// pattern declares, in Go, JavaScript, TypeScript and Python: through a
-// type, a default value, a rest mark and a destructuring, as o in o: T,
-// o = {}, ...o, { o } or [o]. A default value and a type declare nothing.
+// pattern declares, in Go, JavaScript, TypeScript and Python, and the
+// untyped lambda parameters of Java: through a type, a default value, a
+// rest mark and a destructuring, as o in o: T, o = {}, ...o, { o } or [o].
+// A default value and a type declare nothing.
 func declaredNames(node *sitter.Node) []*sitter.Node {
 	var names []*sitter.Node
 	var walk func(node *sitter.Node, depth int)
@@ -413,7 +414,7 @@ func declaredNames(node *sitter.Node) []*sitter.Node {
 		case "typed_parameter", "rest_pattern", "list_splat_pattern", "dictionary_splat_pattern":
 			walk(node.NamedChild(0), depth+1)
 		// A tuple and a list are the target of a Python with ... as (a, b).
-		case "parameter_list", "formal_parameters", "parameters", "lambda_parameters", "object_pattern", "array_pattern",
+		case "parameter_list", "formal_parameters", "parameters", "lambda_parameters", "inferred_parameters", "object_pattern", "array_pattern",
 			"tuple_pattern", "list_pattern", "pattern_list", "as_pattern_target", "tuple", "list":
 			for _, child := range ts.NamedChildren(node) {
 				walk(child, depth+1)

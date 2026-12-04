@@ -509,11 +509,14 @@ func (cg *CallGraph) operandValues(node *assignmentNode, currentNamespace string
 	return o.graph.resolve(local.Namespace), true
 }
 
-// argumentValues returns the values of an argument: the value of a
-// qualified name of the profile, or else the values of the expression. The
-// qualified name gives its value in an argument only, so an assignment and
-// a receiver keep the names of the assignment graph.
+// argumentValues returns the values of an argument: the value of a unary
+// operator or of a qualified name of the profile, or else the values of
+// the expression. They give their value in an argument only, so an
+// assignment and a receiver keep the names of the assignment graph.
 func (cg *CallGraph) argumentValues(expression *sitter.Node, result processorResult, treeData []byte, currentNamespace string, scope scopeID) []*assignmentNode {
+	if values, ok := cg.unaryValues(cg.unwrap(expression), treeData); ok {
+		return values
+	}
 	if qualified := cg.profile.qualifiedValues; qualified != nil {
 		if names, ok := qualified(cg.unwrap(expression), treeData, currentNamespace, cg); ok {
 			values := make([]*assignmentNode, len(names))
@@ -524,6 +527,28 @@ func (cg *CallGraph) argumentValues(expression *sitter.Node, result processorRes
 		}
 	}
 	return cg.valuesOf(expression, result, treeData, currentNamespace, scope)
+}
+
+// unaryValues returns the values of a unary operator of the profile that
+// changes its operand. A minus on a number literal gives the negative
+// literal, as -1. Any other operator that changes the value gives no
+// value, as ! in !x, ~ or ^ in ~x and - in -x. It reports false for any
+// other expression and for an operator that keeps the value, as + and the
+// & and * of Go, so the values of the operand stay.
+func (cg *CallGraph) unaryValues(expression *sitter.Node, treeData []byte) ([]*assignmentNode, bool) {
+	if expression == nil || !cg.profile.unary[expression.Type()] || expression.ChildCount() == 0 || expression.NamedChildCount() == 0 {
+		return nil, false
+	}
+	switch expression.Child(0).Type() {
+	case "+", "&", "*":
+		return nil, false
+	case "-":
+		operand := cg.unwrap(expression.NamedChild(int(expression.NamedChildCount()) - 1))
+		if text := operand.Content(treeData); cg.profile.literals[operand.Type()] && text != "" && (text[0] == '.' || text[0] >= '0' && text[0] <= '9') {
+			return []*assignmentNode{newAssignmentGraphNode("-"+text, operand)}, true
+		}
+	}
+	return []*assignmentNode{}, true
 }
 
 // searchSymbolInScopeChain finds symbol in the scope chain of the

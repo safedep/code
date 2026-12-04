@@ -61,6 +61,7 @@ var pythonProfile = languageProfile{
 		interpolations: map[string]bool{"interpolation": true},
 	},
 	argumentList: "argument_list",
+	unary:        map[string]bool{"not_operator": true, "unary_operator": true},
 	namedArguments: map[string]namedArgumentShape{
 		"keyword_argument": {name: named("name"), value: named("value"), separator: "="},
 	},

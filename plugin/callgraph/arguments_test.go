@@ -1180,12 +1180,12 @@ func TestGoStructLiteralOfAnImportedTypeIsALiteralEdge(t *testing.T) {
 			},
 		},
 		{
-			name: "operator that changes the value gives no value",
+			name: "operator that changes the value",
 			body: "func f(secure bool) {\n\t_ = tls.Config{InsecureSkipVerify: !secure, SessionTicketsDisabled: !false, MinVersion: -1, MaxVersion: ^0, Rand: +1}\n}\n",
 			want: []edge{{"crypto//tls//Config", []CallArgument{
 				{Name: "InsecureSkipVerify", Values: none},
 				{Name: "SessionTicketsDisabled", Values: none},
-				{Name: "MinVersion", Values: none},
+				{Name: "MinVersion", Values: literals("-1")},
 				{Name: "MaxVersion", Values: none},
 				{Name: "Rand", Values: literals("1")},
 			}}},
@@ -1237,6 +1237,67 @@ func TestSignatureMatchesAGoStructLiteral(t *testing.T) {
 	field, found := FindArgument(evidences[0].Arguments, -1, "MinVersion")
 	require.True(t, found)
 	assert.Equal(t, []ArgumentValue{{Namespace: "crypto//tls//VersionTLS10"}}, field.Values)
+}
+
+func TestUnaryOperatorInAnArgument(t *testing.T) {
+	literals := func(values ...string) []ArgumentValue {
+		out := make([]ArgumentValue, len(values))
+		for i, v := range values {
+			out[i] = literalValue(v)
+		}
+		return out
+	}
+	cases := []struct {
+		name     string
+		language core.Language
+		file     string
+		source   string
+		callee   string
+		want     [][]ArgumentValue
+	}{
+		{
+			name:     "go",
+			language: goLanguage(t),
+			file:     "a.go",
+			source:   goFile("\t\"fmt\"\n", "func f(ok bool, m int, ch chan int, x int) {\n\tfmt.Println(-1, !ok, ^m, <-ch, +2, -x, -1.5)\n}\n"),
+			callee:   "fmt//Println",
+			want:     [][]ArgumentValue{literals("-1"), {}, {}, {}, literals("2"), {}, literals("-1.5")},
+		},
+		{
+			name:     "go local name",
+			language: goLanguage(t),
+			file:     "a.go",
+			source:   goFile("\t\"fmt\"\n", "func f() {\n\tb := -2048\n\tfmt.Println(b)\n}\n"),
+			callee:   "fmt//Println",
+			want:     [][]ArgumentValue{literals("-2048")},
+		},
+		{
+			name:     "java",
+			language: javaLanguage(t),
+			file:     "C.java",
+			source:   "class C { void m(boolean x, int y) { k.f(-1, !x, ~y, +2, -y, -1.5, -'a'); } }\n",
+			callee:   "k//f",
+			want:     [][]ArgumentValue{literals("-1"), {}, {}, literals("2"), {}, literals("-1.5"), {}},
+		},
+		{
+			name:     "python",
+			language: pythonLanguage(t),
+			file:     "a.py",
+			source:   "def m(x, y):\n    f(-1, not x, ~y, +2, -y, -1.5)\n",
+			callee:   "f",
+			want:     [][]ArgumentValue{literals("-1"), {}, {}, literals("2"), {}, literals("-1.5")},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cg := buildAndClose(t, tc.language, tc.file, tc.source)
+			var got [][]ArgumentValue
+			for _, argument := range argumentsOf(t, cg, tc.callee) {
+				got = append(got, argument.Values)
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }
 
 func TestGoStructLiteralKeepsAtMostTheFieldBudget(t *testing.T) {
@@ -1454,10 +1515,114 @@ func TestJavaReceiverHasItsDeclaredType(t *testing.T) {
 			want:   []string{"Helper"},
 		},
 		{
-			name:   "local hides a field",
+			name:   "local and the field it hides",
 			class:  "private Mac g;\nvoid m() { KeyPairGenerator g = make(); g.initialize(2048); }",
 			callee: "g//initialize",
+			want:   []string{kpg, "javax//crypto//Mac"},
+		},
+		{
+			name:   "local of a block and the field after the block",
+			class:  "private Mac g;\nvoid m(boolean x) { if (x) { KeyPairGenerator g = null; } g.initialize(2048); }",
+			callee: "g//initialize",
+			want:   []string{kpg, "javax//crypto//Mac"},
+		},
+		{
+			name:   "var hides a field",
+			class:  "private Mac g;\nvoid m() { var g = KeyPairGenerator.getInstance(\"RSA\"); g.initialize(2048); }",
+			callee: "g//initialize",
+		},
+		{
+			name:   "array local hides a field",
+			class:  "private Mac g;\nvoid m() { int[] g = null; g.initialize(2048); }",
+			callee: "g//initialize",
+		},
+		{
+			name:   "array declarator",
+			class:  "void m() { KeyPairGenerator g[] = null; g.initialize(2048); }",
+			callee: "g//initialize",
+		},
+		{
+			name:   "array parameter",
+			class:  "void m(KeyPairGenerator g[]) { g.initialize(2048); }",
+			callee: "g//initialize",
+		},
+		{
+			name:   "variable arity parameter",
+			class:  "void m(KeyPairGenerator... g) { g.initialize(2048); }",
+			callee: "g//initialize",
+		},
+		{
+			name:   "primitive parameter hides a field",
+			class:  "private Mac g;\nvoid m(int g) { g.initialize(2048); }",
+			callee: "g//initialize",
+		},
+		{
+			name:   "variable of an enhanced for",
+			class:  "private Mac g;\nvoid m(List<KeyPairGenerator> gens) { for (KeyPairGenerator g : gens) { g.initialize(2048); } }",
+			callee: "C.java//C//m//g//initialize",
+			want:   []string{kpg, "javax//crypto//Mac"},
+		},
+		{
+			name:   "catch parameter",
+			class:  "void m() { try { run(); } catch (KeyPairGenerator g) { g.initialize(2048); } }",
+			callee: "C.java//C//m//g//initialize",
 			want:   []string{kpg},
+		},
+		{
+			name:   "catch parameter of two types",
+			class:  "private Mac g;\nvoid m() { try { run(); } catch (KeyPairGenerator | Mac g) { g.initialize(2048); } }",
+			callee: "C.java//C//m//g//initialize",
+		},
+		{
+			name:   "resource",
+			class:  "void m() { try (KeyPairGenerator g = open()) { g.initialize(2048); } }",
+			callee: "C.java//C//m//g//initialize",
+			want:   []string{kpg},
+		},
+		{
+			name:   "untyped lambda parameter hides a field",
+			class:  "private Mac g;\nvoid m() { run(g -> g.initialize(2048)); }",
+			callee: "C.java//C//m//g//initialize",
+		},
+		{
+			name:   "typed lambda parameter",
+			class:  "void m() { run((KeyPairGenerator g) -> g.initialize(2048)); }",
+			callee: "C.java//C//m//g//initialize",
+			want:   []string{kpg},
+		},
+		{
+			name:   "variable of an instanceof pattern",
+			class:  "void m(Object o) { if (o instanceof KeyPairGenerator g) { g.initialize(2048); } }",
+			callee: "C.java//C//m//g//initialize",
+			want:   []string{kpg},
+		},
+		{
+			name:   "variable of a type pattern",
+			class:  "void m(Object o) { switch (o) { case KeyPairGenerator g -> g.initialize(2048); default -> {} } }",
+			callee: "C.java//C//m//g//initialize",
+			want:   []string{kpg},
+		},
+		{
+			name:   "variable of a record pattern",
+			class:  "void m(Object o) { switch (o) { case Box(KeyPairGenerator g) -> g.initialize(2048); default -> {} } }",
+			callee: "C.java//C//m//g//initialize",
+			want:   []string{kpg},
+		},
+		{
+			name:   "reassignment keeps the declared type",
+			class:  "void m() { KeyPairGenerator g = a(); g = b(); g.initialize(2048); }",
+			callee: "C.java//C//m//g//initialize",
+			want:   []string{kpg},
+		},
+		{
+			name:   "field of another object",
+			class:  "private KeyPairGenerator g;\nvoid m(C other) { other.g.initialize(2048); }",
+			callee: "other//g//initialize",
+		},
+		{
+			name:   "field of a superclass",
+			class:  "void m() { g.initialize(2048); }",
+			callee: "g//initialize",
 		},
 		{
 			name:   "parameter of a method of an anonymous class",
@@ -1502,6 +1667,27 @@ func TestJavaFirstCallOfAChainHasTheTypeOfItsReceiver(t *testing.T) {
 	call := callOf(t, cg, "getPublic")
 	assert.Equal(t, "g//genKeyPair", call.CalleeNamespace)
 	assert.Equal(t, []string{"java//security//KeyPairGenerator"}, call.ReceiverTypes)
+}
+
+func TestJavaReceiverOfANestedClassOrARecord(t *testing.T) {
+	const imports = "import java.security.KeyPairGenerator;\n"
+	cases := []struct {
+		name   string
+		source string
+		want   []string
+	}{
+		{name: "static nested class", source: "class C {\nstatic class N {\nKeyPairGenerator g;\nvoid m() { g.initialize(2048); }\n}\n}\n", want: []string{"java//security//KeyPairGenerator"}},
+		{name: "field of the outer class", source: "class C {\nKeyPairGenerator g;\nclass I {\nvoid m() { g.initialize(2048); }\n}\n}\n", want: []string{"java//security//KeyPairGenerator"}},
+		{name: "record component", source: "record R(KeyPairGenerator g) {\nvoid m() { g.initialize(2048); }\n}\n", want: []string{"java//security//KeyPairGenerator"}},
+		{name: "class of the file before its use", source: "class Helper {}\nclass C {\nvoid m(Helper g) { g.initialize(2048); }\n}\n", want: []string{"Helper"}},
+		{name: "class of the file after its use", source: "class C {\nvoid m(Later g) { g.initialize(2048); }\n}\nclass Later {}\n", want: []string{"Later"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cg := buildAndClose(t, javaLanguage(t), "C.java", imports+tc.source)
+			assert.Equal(t, tc.want, callOf(t, cg, "initialize").ReceiverTypes)
+		})
+	}
 }
 
 func TestJavaTypeParameterOfAClassGivesNoType(t *testing.T) {
@@ -1555,7 +1741,29 @@ func TestSignatureMatchesAJavaCallByTheTypeOfItsReceiver(t *testing.T) {
 			evidences := results[0].MatchedConditions[0].Evidences
 			require.Len(t, evidences, 1, "one evidence for one call")
 			assert.Equal(t, tc.callee, evidences[0].Callee.Namespace)
+			assert.Equal(t, []string{"java//security//KeyPairGenerator"}, evidences[0].ReceiverTypes)
 			assert.Equal(t, []ArgumentValue{literalValue("2048")}, evidences[0].Arguments[0].Values)
+		})
+	}
+}
+
+func TestSignatureSkipsAReceiverOfAnotherClassOfTheName(t *testing.T) {
+	cases := []struct {
+		name      string
+		source    string
+		signature string
+	}{
+		{name: "class of the package", source: "class C {\nvoid m(KeyPairGenerator g) { g.initialize(2048); }\n}\n", signature: "java.security.KeyPairGenerator.initialize"},
+		{name: "class of another import", source: "import org.example.Cipher;\nclass C {\nvoid m(Cipher c) { c.init(1); }\n}\n", signature: "javax.crypto.Cipher.init"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cg := buildAndClose(t, javaLanguage(t), "C.java", tc.source)
+			matcher, err := NewSignatureMatcher([]*callgraphv1.Signature{callSignature("crypto", core.LanguageCodeJava, MatchAny, tc.signature)})
+			require.NoError(t, err)
+			results, err := matcher.MatchSignatures(cg)
+			require.NoError(t, err)
+			assert.Empty(t, results)
 		})
 	}
 }
