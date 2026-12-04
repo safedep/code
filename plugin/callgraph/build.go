@@ -75,6 +75,7 @@ func (cg *CallGraph) build(ctx context.Context, root *sitter.Node, imports []*as
 	processChildren(root, source, cg.FileName, cg, processorMetadata{})
 	cg.resolveTargets()
 	cg.locals = nil
+	cg.types = nil
 }
 
 func (cg *CallGraph) addImports(imports []*ast.ImportNode) {

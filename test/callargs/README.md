@@ -43,7 +43,7 @@ A site is one slot of one call site. A slot is one of these kinds:
 | `kw` | A keyword argument, or the argument at the position of the parameter | `generate_private_key(key_size=2048)` |
 | `prop` | A property of an object argument | `generateKeyPairSync('rsa', { modulusLength: 2048 })` |
 | `field` | A field of a Go composite literal | `tls.Config{MinVersion: tls.VersionTLS12}` |
-| `recv` | The declared type of a Java receiver | `g.initialize(2048)` after `KeyPairGenerator g` |
+| `recv` | The declared type of a Java receiver, read from `ReceiverTypes` or from a callee that ends in the type and the method | `g.initialize(2048)` after `KeyPairGenerator g` |
 
 The oracle labels a slot when its value is one of these:
 

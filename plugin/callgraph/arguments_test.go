@@ -1380,3 +1380,199 @@ func TestScopesStopAtTheirDepth(t *testing.T) {
 	assert.Nil(t, argumentsOf(t, cg, "f")[0].Properties, "past the depth a name gives no object")
 	assert.Empty(t, cg.Truncations())
 }
+
+// callOf returns the one call whose Method is method.
+func callOf(t *testing.T, cg *CallGraph, method string) CallReference {
+	t.Helper()
+	var found []CallReference
+	for _, namespace := range slices.Sorted(maps.Keys(cg.Nodes)) {
+		for _, ref := range cg.Nodes[namespace].CallsTo {
+			if ref.Method == method {
+				found = append(found, ref)
+			}
+		}
+	}
+	require.Len(t, found, 1, "calls of %s", method)
+	return found[0]
+}
+
+func TestJavaReceiverHasItsDeclaredType(t *testing.T) {
+	const imports = "import java.security.KeyPairGenerator;\nimport java.util.List;\nimport javax.crypto.Mac;\n"
+	const kpg = "java//security//KeyPairGenerator"
+	cases := []struct {
+		name   string
+		class  string
+		callee string
+		want   []string
+	}{
+		{
+			name:   "local",
+			class:  "void m() { KeyPairGenerator g = KeyPairGenerator.getInstance(\"RSA\"); g.initialize(2048); }",
+			callee: "g//initialize",
+			want:   []string{kpg},
+		},
+		{
+			name:   "field declared after the method",
+			class:  "void m() { g.initialize(2048); }\nprivate KeyPairGenerator g;",
+			callee: "g//initialize",
+			want:   []string{kpg},
+		},
+		{
+			name:   "field of this",
+			class:  "private KeyPairGenerator g;\nvoid m(Mac g) { this.g.initialize(2048); }",
+			callee: "C.java//C//this//g//initialize",
+			want:   []string{kpg},
+		},
+		{
+			name:   "parameter",
+			class:  "void m(KeyPairGenerator g) { g.initialize(2048); }",
+			callee: "g//initialize",
+			want:   []string{kpg},
+		},
+		{
+			name:   "constructor parameter",
+			class:  "C(final KeyPairGenerator g) { g.initialize(2048); }",
+			callee: "g//initialize",
+			want:   []string{kpg},
+		},
+		{
+			name:   "type with type arguments",
+			class:  "void m() { List<String> g = make(); g.initialize(2048); }",
+			callee: "g//initialize",
+			want:   []string{"java//util//List"},
+		},
+		{
+			name:   "full name",
+			class:  "void m(java.security.Signature g) { g.initialize(2048); }",
+			callee: "g//initialize",
+			want:   []string{"java//security//Signature"},
+		},
+		{
+			name:   "class of the package keeps its name",
+			class:  "void m(Helper g) { g.initialize(2048); }",
+			callee: "g//initialize",
+			want:   []string{"Helper"},
+		},
+		{
+			name:   "local hides a field",
+			class:  "private Mac g;\nvoid m() { KeyPairGenerator g = make(); g.initialize(2048); }",
+			callee: "g//initialize",
+			want:   []string{kpg},
+		},
+		{
+			name:   "parameter of a method of an anonymous class",
+			class:  "Object m() { return run(new Fn<KeyPairGenerator>() { public Object apply(KeyPairGenerator g) { g.initialize(2048); return null; } }); }",
+			callee: "g//initialize",
+			want:   []string{kpg},
+		},
+		{
+			name:   "field of an anonymous class",
+			class:  "Object m() { return new Fn() { private KeyPairGenerator g; public Object apply() { g.initialize(2048); return null; } }; }",
+			callee: "g//initialize",
+			want:   []string{kpg},
+		},
+		{
+			name:   "var gives no type",
+			class:  "void m() { var g = KeyPairGenerator.getInstance(\"RSA\"); g.initialize(2048); }",
+			callee: "g//initialize",
+		},
+		{
+			name:   "type parameter of a method gives no type",
+			class:  "<T> void m(T g) { g.initialize(2048); }",
+			callee: "g//initialize",
+		},
+		{
+			name:   "name of another method gives no type",
+			class:  "void a(KeyPairGenerator g) {}\nvoid m(Object o) { g.initialize(2048); }",
+			callee: "g//initialize",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cg := buildAndClose(t, javaLanguage(t), "C.java", imports+"class C {\n"+tc.class+"\n}\n")
+			call := callOf(t, cg, "initialize")
+			assert.Equal(t, tc.callee, call.CalleeNamespace, "the callee does not change")
+			assert.Equal(t, tc.want, call.ReceiverTypes)
+		})
+	}
+}
+
+func TestJavaFirstCallOfAChainHasTheTypeOfItsReceiver(t *testing.T) {
+	cg := buildAndClose(t, javaLanguage(t), "C.java", "import java.security.KeyPairGenerator;\nclass C {\nvoid m(KeyPairGenerator g) { g.genKeyPair().getPublic(); }\n}\n")
+	call := callOf(t, cg, "getPublic")
+	assert.Equal(t, "g//genKeyPair", call.CalleeNamespace)
+	assert.Equal(t, []string{"java//security//KeyPairGenerator"}, call.ReceiverTypes)
+}
+
+func TestJavaTypeParameterOfAClassGivesNoType(t *testing.T) {
+	cg := buildAndClose(t, javaLanguage(t), "C.java", "class C<T> {\nprivate T g;\nvoid m() { g.initialize(2048); }\n}\n")
+	assert.Empty(t, callOf(t, cg, "initialize").ReceiverTypes)
+}
+
+func TestJavaDeclaredTypesStopAtTheirLimit(t *testing.T) {
+	var source strings.Builder
+	source.WriteString("class C {\nvoid m() {\n")
+	for i := range maxOverlayNodes + 1 {
+		_, err := fmt.Fprintf(&source, "Mac v%d;\n", i)
+		require.NoError(t, err)
+	}
+	source.WriteString("v0.init(1);\n}\n}\n")
+	cg := buildAndClose(t, javaLanguage(t), "C.java", source.String())
+
+	assert.Empty(t, callOf(t, cg, "init").ReceiverTypes, "past the limit an outer name could answer, so none does")
+	require.Len(t, cg.Truncations(), 1)
+	assert.Equal(t, TruncationLocalValues, cg.Truncations()[0].Kind)
+}
+
+func TestSignatureMatchesAJavaCallByTheTypeOfItsReceiver(t *testing.T) {
+	const imports = "import java.security.KeyPairGenerator;\n"
+	signature := &callgraphv1.Signature{
+		Id: "rsa.size",
+		Languages: map[string]*callgraphv1.Signature_LanguageMatcher{
+			string(core.LanguageCodeJava): {Match: MatchAny, Conditions: []*callgraphv1.Signature_LanguageMatcher_SignatureCondition{{
+				Type:  "call",
+				Value: "java.security.KeyPairGenerator.initialize",
+				Args:  []*callgraphv1.Signature_LanguageMatcher_SignatureCondition_Argument{{Index: 0, Values: []string{"2048"}}},
+			}}},
+		},
+	}
+	cases := []struct {
+		name   string
+		class  string
+		callee string
+	}{
+		{name: "local name", class: "void m() { KeyPairGenerator g = KeyPairGenerator.getInstance(\"RSA\"); g.initialize(2048); g.initialize(1024); }", callee: "g//initialize"},
+		{name: "callee with the type", class: "void m() { KeyPairGenerator g = new KeyPairGenerator(); g.initialize(2048); }", callee: "java//security//KeyPairGenerator//initialize"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cg := buildAndClose(t, javaLanguage(t), "C.java", imports+"class C {\n"+tc.class+"\n}\n")
+			matcher, err := NewSignatureMatcher([]*callgraphv1.Signature{signature})
+			require.NoError(t, err)
+			results, err := matcher.MatchSignatures(cg)
+			require.NoError(t, err)
+			require.Len(t, results, 1)
+			evidences := results[0].MatchedConditions[0].Evidences
+			require.Len(t, evidences, 1, "one evidence for one call")
+			assert.Equal(t, tc.callee, evidences[0].Callee.Namespace)
+			assert.Equal(t, []ArgumentValue{literalValue("2048")}, evidences[0].Arguments[0].Values)
+		})
+	}
+}
+
+func TestWildcardSignatureGivesACallWithItsTypeOnce(t *testing.T) {
+	source := "import java.security.KeyPairGenerator;\nimport java.security.KeyPairGeneratorSpi;\nclass C {\nvoid m() { KeyPairGeneratorSpi g = new KeyPairGenerator(); g.initialize(2048); }\n}\n"
+	cg := buildAndClose(t, javaLanguage(t), "C.java", source)
+	require.Equal(t, "java//security//KeyPairGenerator//initialize", callOf(t, cg, "initialize").CalleeNamespace)
+
+	matcher, err := NewSignatureMatcher([]*callgraphv1.Signature{callSignature("java.security", core.LanguageCodeJava, MatchAny, "java.security.*")})
+	require.NoError(t, err)
+	matched, err := matcher.MatchSignatures(cg)
+	require.NoError(t, err)
+	require.Len(t, matched, 1)
+	var sites []string
+	for _, evidence := range matched[0].MatchedConditions[0].Evidences {
+		sites = append(sites, evidence.Text)
+	}
+	assert.Equal(t, []string{"KeyPairGenerator", "g.initialize"}, sites, "the callee and the type of its receiver hold one call")
+}

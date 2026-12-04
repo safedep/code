@@ -298,6 +298,32 @@ func properties(arg callgraph.CallArgument) ([]callgraph.CallArgument, bool) {
 	return props, ok
 }
 
+// receiverTypes returns the declared types of the receiver of a call. It
+// reads the field by reflection, so the harness builds against an API with
+// no ReceiverTypes.
+func receiverTypes(ref callgraph.CallReference) []string {
+	f := reflect.ValueOf(ref).FieldByName("ReceiverTypes")
+	if !f.IsValid() {
+		return nil
+	}
+	types, _ := f.Interface().([]string)
+	return types
+}
+
+// receiverOutcome compares the declared types of a receiver with the
+// wanted simple name. A type with no import keeps its simple name.
+func receiverOutcome(types []string, site Site) string {
+	switch {
+	case len(types) == 0:
+		return "missing"
+	case !slices.ContainsFunc(types, func(t string) bool { return lastSegment(t) == site.RecvType }):
+		return "wrong"
+	case len(types) > 1:
+		return "noisy"
+	}
+	return "right"
+}
+
 func matches(v callgraph.ArgumentValue, site Site) bool {
 	if site.Shape == "literal" {
 		return v.Literal && v.Namespace == site.Want
@@ -375,7 +401,7 @@ func evaluate(cg *callgraph.CallGraph, site Site) (string, string) {
 		if strings.HasSuffix("//"+ref.CalleeNamespace, "//"+site.RecvType+"//"+site.Method) {
 			return "right", got
 		}
-		return "missing", got
+		return receiverOutcome(receiverTypes(ref), site), fmt.Sprintf("%s %v", got, receiverTypes(ref))
 	}
 
 	arg, found := slotArgument(ref.Arguments, site)

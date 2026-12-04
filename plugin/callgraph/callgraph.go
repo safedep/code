@@ -149,6 +149,12 @@ type CallReference struct {
 	// function that the file declares after the call. CalleeNamespace is
 	// then a fallback key.
 	Unbound bool
+
+	// ReceiverTypes are the declared types of the object of a Java call,
+	// as java//security//KeyPairGenerator for g.initialize(2048) after
+	// KeyPairGenerator g. A type that the file does not import keeps its
+	// name. The callee does not change: it stays g//initialize.
+	ReceiverTypes []string `json:",omitempty"`
 }
 
 // CallGraphNode represents a single node in the call graph. Kind is the
@@ -177,6 +183,9 @@ type CallGraph struct {
 	// locals is the overlay of the values of local names. It is nil until
 	// a processor binds a local name, and build drops it at the end.
 	locals *valueOverlay
+	// types holds the declared types of the Java names of the file. It is
+	// nil until a processor records one, and build drops it at the end.
+	types *declaredTypes
 	// attachedProperties counts the properties that the arguments hold.
 	attachedProperties int
 	classConstructors  map[string]bool
@@ -254,18 +263,20 @@ func (cg *CallGraph) Dump(w io.Writer) error {
 	return err
 }
 
-// DfsResultItem is one node that DFS reached. Site, Text and Kind give the
-// call that reached it, and are empty for a node that DFS starts from.
+// DfsResultItem is one node that DFS reached. Site, Text, Kind and
+// ReceiverTypes give the call that reached it, and are empty for a node
+// that DFS starts from.
 type DfsResultItem struct {
-	Namespace string
-	Node      *CallGraphNode
-	Caller    *CallGraphNode
-	Site      ast.NodePosition
-	Text      string
-	Kind      CallKind
-	Arguments []CallArgument
-	Depth     int
-	Terminal  bool
+	Namespace     string
+	Node          *CallGraphNode
+	Caller        *CallGraphNode
+	Site          ast.NodePosition
+	Text          string
+	Kind          CallKind
+	Arguments     []CallArgument
+	ReceiverTypes []string
+	Depth         int
+	Terminal      bool
 }
 
 // DFS walks the graph from the root and then from each reachable
@@ -327,15 +338,16 @@ func (cg *CallGraph) dfsUtil(namespace string, caller *CallGraphNode, call CallR
 			terminalCallgraphNode, terminalCallgraphNodeExists := cg.Nodes[terminalAssignmentNode.Namespace]
 			if terminalCallgraphNodeExists {
 				*result = append(*result, DfsResultItem{
-					Namespace: terminalAssignmentNode.Namespace,
-					Node:      terminalCallgraphNode,
-					Caller:    caller,
-					Site:      call.Site,
-					Text:      call.Text,
-					Kind:      call.Kind,
-					Arguments: call.Arguments,
-					Depth:     depth,
-					Terminal:  true,
+					Namespace:     terminalAssignmentNode.Namespace,
+					Node:          terminalCallgraphNode,
+					Caller:        caller,
+					Site:          call.Site,
+					Text:          call.Text,
+					Kind:          call.Kind,
+					Arguments:     call.Arguments,
+					ReceiverTypes: call.ReceiverTypes,
+					Depth:         depth,
+					Terminal:      true,
 				})
 				*resultCount++
 			}
@@ -345,15 +357,16 @@ func (cg *CallGraph) dfsUtil(namespace string, caller *CallGraphNode, call CallR
 
 	visited[namespace] = true
 	*result = append(*result, DfsResultItem{
-		Namespace: namespace,
-		Node:      callgraphNode,
-		Caller:    caller,
-		Site:      call.Site,
-		Text:      call.Text,
-		Kind:      call.Kind,
-		Arguments: call.Arguments,
-		Depth:     depth,
-		Terminal:  !callgraphNodeExists || len(callgraphNode.CallsTo) == 0,
+		Namespace:     namespace,
+		Node:          callgraphNode,
+		Caller:        caller,
+		Site:          call.Site,
+		Text:          call.Text,
+		Kind:          call.Kind,
+		Arguments:     call.Arguments,
+		ReceiverTypes: call.ReceiverTypes,
+		Depth:         depth,
+		Terminal:      !callgraphNodeExists || len(callgraphNode.CallsTo) == 0,
 	})
 	*resultCount++
 
