@@ -181,19 +181,23 @@ func processChildrenWith(node *sitter.Node, treeData []byte, currentNamespace st
 	childMetadata := metadata
 	childMetadata.processingDepth++
 
+	// A transparent node gives the results of its value child alone, as 'md5'
+	// for (0, 'md5').
+	value := callGraph.valueChild(node)
 	for i := 0; i < int(node.ChildCount()); i++ {
 		if callGraph.stopped() {
 			break
 		}
 		child := node.Child(i)
 		result := process(child, treeData, currentNamespace, callGraph, childMetadata)
-		childrenResults.addResults(result)
-		if result.object != nil || result.operands != nil {
-			switch value := callGraph.valueChild(node); {
-			case value != nil && child.Equal(value):
-				childrenResults.object = result.object
-				childrenResults.operands = result.operands
-			case callGraph.profile.passesValue(node):
+		switch {
+		case value != nil && child.Equal(value):
+			childrenResults.addResults(result)
+			childrenResults.object = result.object
+			childrenResults.operands = result.operands
+		case value == nil:
+			childrenResults.addResults(result)
+			if callGraph.profile.passesValue(node) {
 				childrenResults.operands = result.operands
 			}
 		}
