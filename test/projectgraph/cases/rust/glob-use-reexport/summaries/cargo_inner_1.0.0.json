@@ -1,6 +1,6 @@
 {
   "version": "3",
-  "index_version": "17",
+  "index_version": "18",
   "link_version": "20",
   "unit": "cargo:inner@1.0.0",
   "symbols": [
