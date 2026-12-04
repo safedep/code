@@ -86,7 +86,8 @@ values than the model keeps. It never means that the value is absent. These give
 - a name that a declaration of an inner scope hides, as a parameter, a loop variable, a `with` or
   `catch` target, a lambda parameter or a destructured name of the same name as an outer variable;
 - a name that a write of unknown value sets, as `n = pick()`, `n *= 2`, `n++`, `[m] = list`,
-  `k, j = load()`, `for (w of list)` or, in Go, `fill(&n)`. The order of the writes is not modelled,
+  `k, j = load()`, `for (w of list)`, a choice that gives no value, as `n = flag ? bits : 2048` after
+  `bits /= 4`, or, in Go, `fill(&n)`. The order of the writes is not modelled,
   so the name gives no value for every use. In JavaScript and Java, a write in another function to
   a name of an outer namespace or to a field joins its values to the name, as `4096` and `512` for
   `bits` after `let bits = 4096; function never() { bits = 512 }`, and a write of unknown value
@@ -205,6 +206,8 @@ Every language:
 - A name with two writes has two values. The order of the writes is not modelled, so a use before a
   later write gives the earlier value alone, as `n` in a loop that uses `n` and then sets
   `n = 1024`, or in a deferred function or a closure that runs after the write.
+- A choice that sets a name reads only the writes before it. So `n` in
+  `const n = flag ? bits : 2048; bits /= 4` gives `4096` and `2048`.
 - An alias of an object, as `o4 = o3`, is not followed: a write to a member of `o4` leaves the object of
   `o3` as it is. A call that changes an object, as `Object.assign(o, ...)`, `o.update(...)` or
   `mutate(o)`, and `delete o.x` leave the properties stale.

@@ -410,13 +410,13 @@ func assignmentProcessor(node *sitter.Node, treeData []byte, currentNamespace st
 	case outer != "" && compound:
 		callGraph.nameWrites().unknown[outer] = true
 	case outer != "":
-		callGraph.joinWrite(outer, rightNode, result, treeData)
+		callGraph.joinWrite(outer, rightNode, result, treeData, currentNamespace, metadata.scope)
 	}
 	switch {
 	case leftNode.Type() == "identifier":
 		// A compound assignment, as n *= 2 in Java, computes the new value.
 		for _, assigneeNode := range assigneeNodes {
-			callGraph.recordWrite(assigneeNode.Namespace, metadata.scope, rightNode, result, treeData)
+			callGraph.recordWrite(assigneeNode.Namespace, metadata.scope, rightNode, result, treeData, currentNamespace)
 			if compound {
 				callGraph.nameWrites().unknown[assigneeNode.Namespace] = true
 			}
@@ -749,7 +749,7 @@ func variableDeclaratorProcessor(declaratorNode *sitter.Node, treeData []byte, c
 	if declaredVariableNode != nil {
 		declaredVariableNamespace := currentNamespace + namespaceSeparator + declaredVariableNode.Content(treeData)
 		callGraph.recordProperties(declaredVariableNode, declaredValueNode, accumulatedResult, treeData, currentNamespace, metadata.scope, declarationModeOf(declaratorNode))
-		callGraph.recordWrite(declaredVariableNamespace, metadata.scope, declaredValueNode, accumulatedResult, treeData)
+		callGraph.recordWrite(declaredVariableNamespace, metadata.scope, declaredValueNode, accumulatedResult, treeData, currentNamespace)
 		if declaredValueNode != nil && callGraph.hidesOuterBinding(declaredVariableNode.Content(treeData), currentNamespace) && nestedDeclaration(declaratorNode.Parent()) {
 			callGraph.nameWrites().nested[declaredVariableNamespace] = true
 		}

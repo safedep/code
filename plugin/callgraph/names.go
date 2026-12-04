@@ -37,18 +37,28 @@ func (cg *CallGraph) nameWrites() *nameWrites {
 }
 
 // recordWrite notes a write of a name of the assignment graph: the overlay
-// scope that writes it, and a value that the file cannot know, as the
-// result of a function of the file or a computed value.
-func (cg *CallGraph) recordWrite(namespace string, scope scopeID, value *sitter.Node, result processorResult, treeData []byte) {
+// scope that writes it, and a value that the file cannot know.
+func (cg *CallGraph) recordWrite(namespace string, scope scopeID, value *sitter.Node, result processorResult, treeData []byte, currentNamespace string) {
 	if o := cg.locals; o != nil {
 		o.written[scopedBinding{namespace, scope}] = true
 	}
 	if value == nil || result.object != nil {
 		return
 	}
-	if _, computed := cg.computedValues(cg.unwrap(value), treeData); computed || len(result.ImmediateAssignments) == 0 {
+	if cg.unknownValue(value, result, treeData, currentNamespace, scope) {
 		cg.nameWrites().unknown[namespace] = true
 	}
+}
+
+// unknownValue reports that a written value is one that the file cannot
+// know: the result of a function of the file, a computed value, or a choice
+// that gives no value, as flag ? bits : 2048 after bits /= 4. The choice
+// reads the writes that come before it, as an argument does.
+func (cg *CallGraph) unknownValue(value *sitter.Node, result processorResult, treeData []byte, currentNamespace string, scope scopeID) bool {
+	if _, computed := cg.computedValues(cg.unwrap(value), treeData); computed || len(result.ImmediateAssignments) == 0 {
+		return true
+	}
+	return result.operands != nil && len(cg.valuesOf(value, result, treeData, currentNamespace, scope)) == 0
 }
 
 // compoundWriteProcessor makes the name that a compound assignment or an
@@ -134,9 +144,9 @@ func (cg *CallGraph) outerBinding(name *sitter.Node, bare bool, treeData []byte,
 // joinWrite adds the values of a write in a function to the outer binding
 // that it sets. A value that the file cannot know makes the binding give
 // no value.
-func (cg *CallGraph) joinWrite(binding string, value *sitter.Node, result processorResult, treeData []byte) {
+func (cg *CallGraph) joinWrite(binding string, value *sitter.Node, result processorResult, treeData []byte, currentNamespace string, scope scopeID) {
 	w := cg.nameWrites()
-	if _, computed := cg.computedValues(cg.unwrap(value), treeData); computed || len(result.ImmediateAssignments) == 0 {
+	if cg.unknownValue(value, result, treeData, currentNamespace, scope) {
 		w.unknown[binding] = true
 		return
 	}
