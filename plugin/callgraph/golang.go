@@ -141,8 +141,11 @@ func goBindingProcessor(node *sitter.Node, treeData []byte, currentNamespace str
 	}
 	binding, ok := goBindingOf(node)
 	if !ok {
-		if node.Type() == "assignment_statement" {
-			// A compound assignment, as n *= 2, computes the new value.
+		switch node.Type() {
+		case "assignment_statement", "range_clause", "receive_statement":
+			// A compound assignment, as n *= 2, computes the new value, and
+			// a range or a receive with =, as for _, n = range sizes,
+			// writes a value that the file cannot know.
 			for _, name := range ts.NamedChildren(node.ChildByFieldName("left")) {
 				callGraph.unknownLocal(name, treeData, metadata.scope)
 			}

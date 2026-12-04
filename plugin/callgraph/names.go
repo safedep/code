@@ -65,16 +65,23 @@ func compoundWriteProcessor(node *sitter.Node, treeData []byte, currentNamespace
 	if target == nil && node.NamedChildCount() > 0 {
 		target = node.NamedChild(0)
 	}
-	callGraph.unknownName(callGraph.unwrap(target), treeData, currentNamespace)
+	target = callGraph.unwrap(target)
+	if _, member := callGraph.profile.members[target.Type()]; member && callGraph.locals != nil && metadata.scope != noScope {
+		callGraph.dropObjectOf(target, treeData, metadata.scope)
+	}
+	callGraph.unknownName(target, treeData, currentNamespace, metadata.scope)
 	return emptyProcessor(node, treeData, currentNamespace, callGraph, metadata)
 }
 
 // unknownName makes a name of the assignment graph give no value.
-func (cg *CallGraph) unknownName(name *sitter.Node, treeData []byte, currentNamespace string) {
+// A parameter or a local that hides the binding takes the write, so the
+// binding keeps its values.
+func (cg *CallGraph) unknownName(name *sitter.Node, treeData []byte, currentNamespace string, scope scopeID) {
 	if name == nil || name.Type() != "identifier" {
 		return
 	}
-	if binding, ok := searchSymbolInScopeChain(name.Content(treeData), currentNamespace, cg); ok {
+	text := name.Content(treeData)
+	if binding, ok := searchSymbolInScopeChain(text, currentNamespace, cg); ok && !cg.hidden(text, binding, currentNamespace, scope) {
 		cg.nameWrites().unknown[binding.Namespace] = true
 	}
 }
@@ -97,13 +104,20 @@ func (cg *CallGraph) unknownLocalWrite(name *sitter.Node, treeData []byte, curre
 // field keySize for void weaken() { keySize = 512; }. It runs before the
 // write, while the function has no binding of its own for the name. In
 // Python an assignment declares a local name, so it writes no outer name.
-func (cg *CallGraph) outerBinding(name *sitter.Node, treeData []byte, currentNamespace string) string {
+//
+// A bare name that a parameter or a local of the function declares, as
+// bits in function set(bits) { bits = 512 }, writes that name, not the
+// outer one. A field of this, as this.keySize, is the field.
+func (cg *CallGraph) outerBinding(name *sitter.Node, bare bool, treeData []byte, currentNamespace string, scope scopeID) string {
 	if name == nil || cg.profile.assignmentDeclares || cg.profile.localValues {
 		return ""
 	}
 	text := name.Content(treeData)
 	binding, ok := searchSymbolInScopeChain(text, currentNamespace, cg)
 	if !ok || binding.Namespace == text || binding.Namespace == currentNamespace+namespaceSeparator+text {
+		return ""
+	}
+	if bare && cg.hidden(text, binding, currentNamespace, scope) {
 		return ""
 	}
 	return binding.Namespace

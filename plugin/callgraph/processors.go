@@ -367,7 +367,9 @@ func assignmentProcessor(node *sitter.Node, treeData []byte, currentNamespace st
 
 	// A write in a function to a name of an outer namespace, as a field in
 	// Java, stays in the namespace of the function in the assignment graph.
-	outer := callGraph.outerBinding(callGraph.writtenName(leftNode, treeData), treeData, currentNamespace)
+	outer := callGraph.outerBinding(callGraph.writtenName(leftNode, treeData), leftNode.Type() == "identifier", treeData, currentNamespace, metadata.scope)
+	operator := node.ChildByFieldName("operator")
+	compound := operator != nil && operator.Type() != "="
 
 	// A tuple on the left, as in a, b = 1, 2, is one name. The values do not
 	// go to their names.
@@ -385,14 +387,15 @@ func assignmentProcessor(node *sitter.Node, treeData []byte, currentNamespace st
 	}
 
 	result := processNode(rightNode, treeData, currentNamespace, callGraph, metadata)
-	if outer != "" {
+	switch {
+	case outer != "" && compound:
+		callGraph.nameWrites().unknown[outer] = true
+	case outer != "":
 		callGraph.joinWrite(outer, rightNode, result, treeData)
 	}
 	switch {
 	case leftNode.Type() == "identifier":
 		// A compound assignment, as n *= 2 in Java, computes the new value.
-		operator := node.ChildByFieldName("operator")
-		compound := operator != nil && operator.Type() != "="
 		for _, assigneeNode := range assigneeNodes {
 			callGraph.recordWrite(assigneeNode.Namespace, metadata.scope, rightNode, result, treeData)
 			if compound {
