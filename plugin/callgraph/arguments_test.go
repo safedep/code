@@ -646,6 +646,24 @@ func TestObjectArgumentHasProperties(t *testing.T) {
 			want: []CallArgument{property("modulusLength", literalValue("2048"))},
 		},
 		{
+			name: "object in parentheses before a comment", language: javascriptLanguage(t), file: "a.js",
+			source: jsImports + "crypto.generateKeyPairSync('rsa', ({ modulusLength: 1024 } /* key size */));\n",
+			callee: "generateKeyPairSync", index: 1,
+			want: []CallArgument{property("modulusLength", literalValue("1024"))},
+		},
+		{
+			name: "object in parentheses after a comment", language: javascriptLanguage(t), file: "a.js",
+			source: jsImports + "crypto.generateKeyPairSync('rsa', (/* key size */ { modulusLength: 1024 }));\n",
+			callee: "generateKeyPairSync", index: 1,
+			want: []CallArgument{property("modulusLength", literalValue("1024"))},
+		},
+		{
+			name: "object at the end of a sequence before a comment", language: javascriptLanguage(t), file: "a.js",
+			source: jsImports + "crypto.generateKeyPairSync('rsa', (0, { modulusLength: 1024 } /* key size */));\n",
+			callee: "generateKeyPairSync", index: 1,
+			want: []CallArgument{property("modulusLength", literalValue("1024"))},
+		},
+		{
 			name: "object in a variable with a nested object", language: javascriptLanguage(t), file: "a.js",
 			source: jsImports + "const opts = { modulusLength: 1024, publicKeyEncoding: { type: 'spki' } };\ncrypto.generateKeyPairSync('rsa', opts);\n",
 			callee: "generateKeyPairSync", index: 1,
@@ -1384,6 +1402,8 @@ func TestJavaQualifiedConstantInAnArgumentGivesOneValue(t *testing.T) {
 		{name: "constant of a class of the package", body: "SSLContext.getInstance(Constants.TLS);", want: []ArgumentValue{{Namespace: "Constants//TLS"}}},
 		{name: "constant of an imported class", body: "SSLContext.getInstance(StandardNames.TLS_V13);", want: []ArgumentValue{{Namespace: "org//example//StandardNames//TLS_V13"}}},
 		{name: "two fields", body: "SSLContext.getInstance(Names.Tls.V13);", want: []ArgumentValue{{Namespace: "Names//Tls//V13"}}},
+		{name: "constant in parentheses", body: "SSLContext.getInstance((Constants.TLS));", want: []ArgumentValue{{Namespace: "Constants//TLS"}}},
+		{name: "constants in a ternary", body: "SSLContext.getInstance(x ? StandardNames.TLS_V13 : Constants.TLS);", want: []ArgumentValue{{Namespace: "org//example//StandardNames//TLS_V13"}, {Namespace: "Constants//TLS"}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1882,6 +1902,24 @@ func TestNameThatTheFileHidesOrWritesGivesNoWrongValue(t *testing.T) {
 		{name: "java setter writes the field through this", language: javaLanguage(t), file: "A.java", source: "class A {\nprivate int keySize = 2048;\nvoid set(int keySize) { this.keySize = 512; }\nvoid a1() { k.initialize(keySize); }\n}\n", callee: "initialize", want: literals("2048", "512")},
 		{name: "java compound write of a field in another method", language: javaLanguage(t), file: "A.java", source: "class A {\nprivate int keySize = 2048;\nvoid grow() { keySize += 1; }\nvoid a1() { k.initialize(keySize); }\n}\n", callee: "initialize", want: none},
 		{name: "go arithmetic", language: goLanguage(t), file: "a.go", source: goFile(goImports, "func f() {\n\trsa.GenerateKey(rand.Reader, 1<<11)\n}\n"), callee: "GenerateKey", index: 1, want: none},
+		{name: "js ternary operand with a compound write", language: javascriptLanguage(t), file: "a.js", source: jsImports + "let bits = 4096; bits /= 4; crypto.generateKeyPairSync('rsa', { modulusLength: flag ? bits : 2048 });\n", callee: "generateKeyPairSync", index: 1, property: "modulusLength", want: literals("2048")},
+		{name: "js ternary operand of a constant", language: javascriptLanguage(t), file: "a.js", source: jsImports + "const bits = 4096;\ncrypto.generateKeyPairSync('rsa', { modulusLength: flag ? bits : 2048 });\n", callee: "generateKeyPairSync", index: 1, property: "modulusLength", want: literals("4096", "2048")},
+		{name: "js ternary operand that a parameter hides", language: javascriptLanguage(t), file: "a.js", source: jsImports + "const bits = 1024;\nfunction g(bits) { crypto.generateKeyPairSync('rsa', { modulusLength: x ? bits : 2048 }); }\n", callee: "generateKeyPairSync", index: 1, property: "modulusLength", want: literals("2048")},
+		{name: "js logical operand with a compound write", language: javascriptLanguage(t), file: "a.js", source: jsImports + "function k(a) { let bits = 4096; bits /= 4; crypto.c(a || bits); }\n", callee: "crypto//c", want: []ArgumentValue{{Namespace: "a.js//k//a"}}},
+		{name: "js nullish operand with a compound write", language: javascriptLanguage(t), file: "a.js", source: jsImports + "function k() { let bits = 4096; bits /= 4; crypto.c(bits ?? 2048); }\n", callee: "crypto//c", want: literals("2048")},
+		{name: "js nested ternary operand with a compound write", language: javascriptLanguage(t), file: "a.js", source: jsImports + "function k(x, y) { let bits = 4096; bits /= 4; crypto.c(x ? (y ? bits : 1024) : 2048); }\n", callee: "crypto//c", want: literals("1024", "2048")},
+		{name: "js ternary operand that computes a value", language: javascriptLanguage(t), file: "a.js", source: jsImports + "crypto.c(x ? 1024 * 2 : 2048);\n", callee: "crypto//c", want: literals("2048")},
+		{name: "js name in parentheses after a comment", language: javascriptLanguage(t), file: "a.js", source: jsImports + "function k() { let bits = 4096; bits /= 4; crypto.c((/* size */ bits)); }\n", callee: "crypto//c", want: none},
+		{name: "js literal in parentheses after a comment", language: javascriptLanguage(t), file: "a.js", source: jsImports + "crypto.createHash((/* alg */ 'md5'));\n", callee: "createHash", want: literals("'md5'")},
+		{name: "python conditional operand with a compound write", language: pythonLanguage(t), file: "a.py", source: pyImports + "def f(big):\n    n = 1024\n    n *= 2\n    rsa.generate_private_key(65537, key_size=n if big else 4096)\n", callee: "generate_private_key", index: -1, keyword: "key_size", want: literals("4096")},
+		{name: "python conditional operand that a parameter hides", language: pythonLanguage(t), file: "a.py", source: pyImports + "bits = 1024\ndef f(bits, x):\n    rsa.generate_private_key(65537, key_size=bits if x else 2048)\n", callee: "generate_private_key", index: -1, keyword: "key_size", want: literals("2048")},
+		{name: "python conditional operand of a module name", language: pythonLanguage(t), file: "a.py", source: pyImports + "bits = 1024\ndef f(x):\n    rsa.generate_private_key(65537, key_size=bits if x else 2048)\n", callee: "generate_private_key", index: -1, keyword: "key_size", want: literals("1024", "2048")},
+		{name: "python condition gives no value", language: pythonLanguage(t), file: "a.py", source: pyImports + "def f(mode):\n    rsa.generate_private_key(65537, key_size=512 if mode == 3 else 4096)\n", callee: "generate_private_key", index: -1, keyword: "key_size", want: literals("512", "4096")},
+		{name: "python or operand with a compound write", language: pythonLanguage(t), file: "a.py", source: pyImports + "def f():\n    n = 1024\n    n *= 2\n    rsa.generate_private_key(65537, key_size=n or 2048)\n", callee: "generate_private_key", index: -1, keyword: "key_size", want: literals("2048")},
+		{name: "java ternary operand with a compound write", language: javaLanguage(t), file: "A.java", source: "class A { void r(boolean x) { int n = 1024; n *= 2; g.f(x ? n : 2048); } }\n", callee: "g//f", want: literals("2048")},
+		{name: "java ternary operand that a parameter hides", language: javaLanguage(t), file: "B.java", source: "class B {\nprivate int keySize = 1024;\nvoid s(int keySize, boolean x) { kpg.initialize(x ? keySize : 2048); }\n}\n", callee: "initialize", want: literals("2048")},
+		{name: "java ternary operand that computes a value", language: javaLanguage(t), file: "A.java", source: "class A { void r(boolean x) { g.f(x ? 2 * 1024 : 4096); } }\n", callee: "g//f", want: literals("4096")},
+		{name: "java name in parentheses with a compound write", language: javaLanguage(t), file: "A.java", source: "class A { void r() { int n = 1024; n *= 2; g.f((n)); } }\n", callee: "g//f", want: none},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
