@@ -742,7 +742,7 @@ func TestObjectArgumentHasProperties(t *testing.T) {
 		},
 		{
 			name: "keys of each kind", language: javascriptLanguage(t), file: "a.js",
-			source: jsImports + "const k = 'x';\ncrypto.createHash({ 'single': 1, \"double\": 2, 3: 'three', [k]: 4, 'it\\'s': 5, run() {} });\n",
+			source: jsImports + "const k = 'x';\ncrypto.createHash({ [k]: 4, 'it\\'s': 5, 'single': 1, \"double\": 2, 3: 'three', run() {} });\n",
 			callee: "createHash", index: 0,
 			want: []CallArgument{property("single", literalValue("1")), property("double", literalValue("2")), property("3", literalValue("'three'"))},
 		},
@@ -787,7 +787,7 @@ func TestObjectArgumentHasProperties(t *testing.T) {
 		},
 		{
 			name: "python dictionary", language: pythonLanguage(t), file: "a.py",
-			source: pyImports + "jwt.encode({\"alg\": \"HS256\", 1: 'one', k: 2})\n",
+			source: pyImports + "jwt.encode({k: 2, \"alg\": \"HS256\", 1: 'one'})\n",
 			callee: "jwt//encode", index: 0,
 			want: []CallArgument{property("alg", literalValue(`"HS256"`)), property("1", literalValue("'one'"))},
 		},
@@ -1917,6 +1917,12 @@ func TestStaleObjectGivesNoProperty(t *testing.T) {
 		{name: "js compound write to a member", language: javascriptLanguage(t), file: "a.js", source: jsImports + "function j() { const opts = { modulusLength: 4096 }; opts.modulusLength /= 4; crypto.generateKeyPairSync('rsa', opts); }\n", callee: "generateKeyPairSync", index: 1},
 		{name: "js increment of a subscript", language: javascriptLanguage(t), file: "a.js", source: jsImports + "function j() { const opts = { modulusLength: 4096 }; opts['modulusLength']++; crypto.generateKeyPairSync('rsa', opts); }\n", callee: "generateKeyPairSync", index: 1},
 		{name: "python compound write to a subscript", language: pythonLanguage(t), file: "a.py", source: "import jwt\ndef f(p, k):\n    o = {\"exp\": 60}\n    o[\"exp\"] += 1\n    jwt.encode(p, k, o)\n", callee: "jwt//encode", index: 2},
+		{name: "js computed key after a key", language: javascriptLanguage(t), file: "a.js", source: jsImports + "crypto.generateKeyPairSync('rsa', { modulusLength: 4096, ['modulusLength']: 1024 });\n", callee: "generateKeyPairSync", index: 1, want: []CallArgument{}},
+		{name: "python name key after a key", language: pythonLanguage(t), file: "a.py", source: "import jwt\ndef f(p, k, key_var):\n    jwt.encode(p, k, {\"k\": 1, key_var: 2})\n", callee: "jwt//encode", index: 2, want: []CallArgument{}},
+		{name: "js destructuring write", language: javascriptLanguage(t), file: "a.js", source: jsImports + "function j(options) { let opts = { modulusLength: 4096 }; [opts] = options; crypto.generateKeyPairSync('ec', opts); }\n", callee: "generateKeyPairSync", index: 1},
+		{name: "js for of with no declaration", language: javascriptLanguage(t), file: "a.js", source: jsImports + "function j(list) { let opts = { modulusLength: 4096 }; for (opts of list) {} crypto.generateKeyPairSync('ec', opts); }\n", callee: "generateKeyPairSync", index: 1},
+		{name: "python tuple write", language: pythonLanguage(t), file: "a.py", source: "import jwt\ndef f(p, k):\n    opts = {\"algorithm\": \"HS256\"}\n    opts, x = load()\n    jwt.encode(p, k, opts)\n", callee: "jwt//encode", index: 2},
+		{name: "python for target", language: pythonLanguage(t), file: "a.py", source: "import jwt\ndef f(p, k, xs):\n    opts = {\"algorithm\": \"HS256\"}\n    for opts in xs:\n        pass\n    jwt.encode(p, k, opts)\n", callee: "jwt//encode", index: 2},
 		{name: "python write of no object", language: pythonLanguage(t), file: "a.py", source: "import jwt\ndef f(p, k):\n    o = {\"algorithm\": \"HS256\"}\n    o = load()\n    jwt.encode(p, k, o)\n", callee: "jwt//encode", index: 2},
 	}
 	for _, tc := range cases {

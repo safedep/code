@@ -89,11 +89,19 @@ func (cg *CallGraph) unknownName(name *sitter.Node, treeData []byte, currentName
 // unknownLocalWrite makes a name of the current namespace give no value,
 // as w after for (w of list) or k after k, j = load(). A name of an outer
 // namespace keeps its values: the write declares a name of its own there.
-func (cg *CallGraph) unknownLocalWrite(name *sitter.Node, treeData []byte, currentNamespace string) {
+//
+// The write also drops the object that the overlay records for the name,
+// as for opts after [opts] = options.
+func (cg *CallGraph) unknownLocalWrite(name *sitter.Node, treeData []byte, currentNamespace string, scope scopeID) {
 	if name == nil || name.Type() != "identifier" {
 		return
 	}
 	text := name.Content(treeData)
+	if o := cg.locals; o != nil && scope != noScope {
+		if node, ok := o.local(text, scope); ok && o.objects[node.Namespace] != nil {
+			o.drop(node.Namespace, name)
+		}
+	}
 	if binding, ok := searchSymbolInScopeChain(text, currentNamespace, cg); ok && binding.Namespace == currentNamespace+namespaceSeparator+text {
 		cg.nameWrites().unknown[binding.Namespace] = true
 	}

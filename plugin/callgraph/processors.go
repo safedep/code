@@ -198,7 +198,7 @@ func declarationProcessor(node *sitter.Node, treeData []byte, currentNamespace s
 	scope := metadata.scope
 	for _, name := range declaredNames(callGraph.profile.declarations[node.Type()].of(node)) {
 		callGraph.declareLocal(name, treeData, currentNamespace, scope)
-		callGraph.unknownLocalWrite(name, treeData, currentNamespace)
+		callGraph.unknownLocalWrite(name, treeData, currentNamespace, scope)
 	}
 	return emptyProcessor(node, treeData, currentNamespace, callGraph, metadata)
 }
@@ -406,7 +406,7 @@ func assignmentProcessor(node *sitter.Node, treeData []byte, currentNamespace st
 		// A destructuring or a tuple, as [m] = list or k, j = load(),
 		// writes values that the file cannot know.
 		for _, name := range declaredNames(leftNode) {
-			callGraph.unknownLocalWrite(name, treeData, currentNamespace)
+			callGraph.unknownLocalWrite(name, treeData, currentNamespace, metadata.scope)
 		}
 	}
 	mode := assigns

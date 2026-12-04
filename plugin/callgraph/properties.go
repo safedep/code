@@ -139,8 +139,9 @@ func withinDepth(properties []CallArgument, levels int) []CallArgument {
 // dictionary one time, as skipResultsProcessor does, and gives the object.
 // A pair with a plain key gives a property with the values of its value. A
 // shorthand reads the name, and a spread of a local name copies the
-// properties that the name holds. A spread of an unknown object drops the
-// properties before it. A later key replaces an earlier one. The object
+// properties that the name holds. A spread of an unknown object and a key
+// that it cannot name, as a computed key, drop the properties before them.
+// A later key replaces an earlier one. The object
 // gives no value, so the edges do not change.
 //
 // Known gaps, each one a missing property: a computed key, a key with an
@@ -172,7 +173,13 @@ func objectLiteralProcessor(node *sitter.Node, treeData []byte, currentNamespace
 				}
 				return partResult
 			})
-			if name, ok := callGraph.profile.propertyName(shape, shape.key.of(member), treeData); ok && value != nil {
+			name, ok := callGraph.profile.propertyName(shape, shape.key.of(member), treeData)
+			switch {
+			case !ok:
+				// A key that the processor cannot name, as a computed key,
+				// can replace each property before it, so they are dropped.
+				o = newObject()
+			case value != nil:
 				property := callGraph.assignmentGraph.argumentOf(callGraph.valuesOf(value, valueResult, treeData, currentNamespace, scope))
 				property.Name = name
 				property.Properties = nestedProperties(callGraph.objectOf(value, valueResult, treeData, scope))

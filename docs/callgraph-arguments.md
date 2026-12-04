@@ -98,9 +98,11 @@ Python, that the argument is or that a local name in the argument holds, as `mod
 `generateKeyPairSync('rsa', { modulusLength: 2048 })`. Each property is a `CallArgument` with a `Name`,
 its `Values` and its nested `Properties`. `as` and `satisfies` are transparent. A shorthand
 `{ modulusLength }` reads the name, and a spread of a local name copies the properties that the name
-holds. A spread of an unknown object drops the properties before it, since it can replace them. A write
+holds. A spread of an unknown object, and a key that the model cannot name, as a computed key
+`[k]: 1`, drop the properties before them, since they can replace them. A write
 to a member of the name, as `o.modulusLength = 1024` or `o["alg"] = "none"`, or a write of a value that
-is no object, drops the object of the name.
+is no object, drops the object of the name, and so does a destructuring, a tuple or a loop target, as
+`[opts] = options` or `for opts in xs`.
 
 `Properties` is nil for any other argument. An empty object gives an empty slice, which JSON drops.
 
