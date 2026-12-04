@@ -556,7 +556,9 @@ func resolveCallArguments(argumentsListNode *sitter.Node, treeData []byte, curre
 // computes a new value gives the value of computedValues. A local name that
 // the overlay holds gives the values of the overlay, and a name of the
 // assignment graph the values of boundValues. A choice gives the values of
-// each operand, as the operand gives them in an argument.
+// each operand, as the operand gives them in an argument, and gives no value
+// when one operand gives none: a choice with a branch of unknown value can
+// take that branch.
 func (cg *CallGraph) valuesOf(expression *sitter.Node, result processorResult, treeData []byte, currentNamespace string, scope scopeID) []*assignmentNode {
 	expression = cg.unwrap(expression)
 	if values, ok := cg.qualifiedValues(expression, treeData, currentNamespace); ok {
@@ -574,7 +576,11 @@ func (cg *CallGraph) valuesOf(expression *sitter.Node, result processorResult, t
 	values := []*assignmentNode{}
 	if result.operands != nil {
 		for _, o := range result.operands {
-			values = append(values, cg.valuesOf(o.node, o.result, treeData, currentNamespace, scope)...)
+			operandValues := cg.valuesOf(o.node, o.result, treeData, currentNamespace, scope)
+			if len(operandValues) == 0 {
+				return []*assignmentNode{}
+			}
+			values = append(values, operandValues...)
 			if len(values) > maxArgumentValues {
 				break
 			}

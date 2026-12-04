@@ -70,10 +70,9 @@ length, ok := options.Property("modulusLength")
 - a qualified Java constant, as `org//example//Names//TLS` for `Names.TLS`;
 - the values of a local name that the same function or the file sets, as `2048` for `bits` after
   `bits := 2048` in Go;
-- the values of either operand of `||`, `&&` and `??` in JavaScript and of `or` and `and` in Python,
-  and of either branch of a conditional expression. Each operand gives the values that it gives as an
-  argument, so `flag ? bits : 2048` gives `2048` alone when `bits` gives no value. The condition gives
-  no value;
+- the values of each operand of `||`, `&&` and `??` in JavaScript and of `or` and `and` in Python,
+  and of each branch of a conditional expression, as `1024` and `2048` for `flag ? 1024 : 2048`. Each
+  operand gives the values that it gives as an argument. The condition gives no value;
 - in Go, a name that the file does not bind, as `a.go//gen//bits` for a parameter `bits`.
 
 **Empty `Values` means unknown.** The argument has no value that the file can give, or it has more
@@ -82,6 +81,8 @@ values than the model keeps. It never means that the value is absent. These give
 - an operator that computes a new value, as `!secure`, `~mask`, `^mask`, `-x`, `<-ch`, `1024 * 2`,
   `1 << 11` or `"sha" + "1"`, a string with an interpolation, as `` `md${n}` `` or `f"sha{n}"`, an
   index or a subscript, as `sizes[1]`, and a switch expression of Java;
+- a choice with an operand that gives no value, as `flag ? bits : 2048` after `bits /= 4`,
+  `weak ? pick() : 'sha256'` or `process.env.ALG || 'sha256'`. The program can take that operand;
 - a name that a declaration of an inner scope hides, as a parameter, a loop variable, a `with` or
   `catch` target, a lambda parameter or a destructured name of the same name as an outer variable;
 - a name that a write of unknown value sets, as `n = pick()`, `n *= 2`, `n++`, `[m] = list`,
@@ -92,8 +93,7 @@ values than the model keeps. It never means that the value is absent. These give
   there makes the name give no value.
 
 A consumer must treat empty values as "not known", and must treat two or more values as "one of
-these". A value can also be partial: a choice with a branch of unknown value, as
-`weak ? pick() : 'sha256'` or `process.env.ALG || 'sha256'`, gives the known branch alone.
+these".
 
 ### Properties
 
@@ -205,8 +205,6 @@ Every language:
 - A name with two writes has two values. The order of the writes is not modelled, so a use before a
   later write gives the earlier value alone, as `n` in a loop that uses `n` and then sets
   `n = 1024`, or in a deferred function or a closure that runs after the write.
-- A choice with a branch of unknown value gives the known branch alone, so such a value can be
-  partial.
 - An alias of an object, as `o4 = o3`, is not followed: a write to a member of `o4` leaves the object of
   `o3` as it is. A call that changes an object, as `Object.assign(o, ...)`, `o.update(...)` or
   `mutate(o)`, and `delete o.x` leave the properties stale.
