@@ -73,6 +73,17 @@ type processorResult struct {
 	// parent gives it on only when its value is the object, as for
 	// parentheses.
 	object *object
+
+	// operands are the operands of a choice and their results, as the
+	// branches of a ternary or the sides of ||. valuesOf reads each operand
+	// as it reads an argument. A parent gives them on as it gives object.
+	operands []operand
+}
+
+// operand is an operand of a choice and the result of its processor.
+type operand struct {
+	node   *sitter.Node
+	result processorResult
 }
 
 func newProcessorResult() processorResult {
@@ -95,6 +106,13 @@ func (pr *processorResult) addResults(results ...processorResult) {
 	for _, result := range results {
 		pr.ImmediateAssignments = append(pr.ImmediateAssignments, result.ImmediateAssignments...)
 	}
+}
+
+// addOperand adds the result of an operand of a choice, and keeps the
+// operand for valuesOf.
+func (pr *processorResult) addOperand(node *sitter.Node, result processorResult) {
+	pr.addResults(result)
+	pr.operands = append(pr.operands, operand{node: node, result: result})
 }
 
 type nodeProcessor func(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult
@@ -170,9 +188,13 @@ func processChildrenWith(node *sitter.Node, treeData []byte, currentNamespace st
 		child := node.Child(i)
 		result := process(child, treeData, currentNamespace, callGraph, childMetadata)
 		childrenResults.addResults(result)
-		if result.object != nil || childrenResults.object != nil {
-			if _, transparent := callGraph.profile.transparent[node.Type()]; transparent && child.IsNamed() {
+		if result.object != nil || result.operands != nil {
+			switch value := callGraph.valueChild(node); {
+			case value != nil && child.Equal(value):
 				childrenResults.object = result.object
+				childrenResults.operands = result.operands
+			case callGraph.profile.passesValue(node):
+				childrenResults.operands = result.operands
 			}
 		}
 	}
@@ -391,13 +413,13 @@ func assignmentProcessor(node *sitter.Node, treeData []byte, currentNamespace st
 	case outer != "" && compound:
 		callGraph.nameWrites().unknown[outer] = true
 	case outer != "":
-		callGraph.joinWrite(outer, rightNode, result, treeData)
+		callGraph.joinWrite(outer, rightNode, result, treeData, currentNamespace, metadata.scope)
 	}
 	switch {
 	case leftNode.Type() == "identifier":
 		// A compound assignment, as n *= 2 in Java, computes the new value.
 		for _, assigneeNode := range assigneeNodes {
-			callGraph.recordWrite(assigneeNode.Namespace, metadata.scope, rightNode, result, treeData)
+			callGraph.recordWrite(assigneeNode.Namespace, metadata.scope, rightNode, result, treeData, currentNamespace)
 			if compound {
 				callGraph.nameWrites().unknown[assigneeNode.Namespace] = true
 			}
@@ -424,7 +446,9 @@ func assignmentProcessor(node *sitter.Node, treeData []byte, currentNamespace st
 }
 
 // ternaryExpressionProcessor gives the values of both branches. The
-// condition gives no value.
+// condition gives no value. It takes no depth step, unlike processOperands,
+// so a chain of nested ternaries in generated code keeps its calls past
+// maxProcessingDepth.
 func ternaryExpressionProcessor(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
 	if node == nil {
 		return newProcessorResult()
@@ -433,10 +457,47 @@ func ternaryExpressionProcessor(node *sitter.Node, treeData []byte, currentNames
 	processNode(node.ChildByFieldName("condition"), treeData, currentNamespace, callGraph, metadata)
 
 	result := newProcessorResult()
-	result.addResults(
-		processNode(node.ChildByFieldName("consequence"), treeData, currentNamespace, callGraph, metadata),
-		processNode(node.ChildByFieldName("alternative"), treeData, currentNamespace, callGraph, metadata),
-	)
+	consequence, alternative := node.ChildByFieldName("consequence"), node.ChildByFieldName("alternative")
+	result.addOperand(consequence, processNode(consequence, treeData, currentNamespace, callGraph, metadata))
+	result.addOperand(alternative, processNode(alternative, treeData, currentNamespace, callGraph, metadata))
+	return result
+}
+
+// binaryExpressionProcessor gives the values of both operands of a choice,
+// as a || b. Any other operator processes its children as emptyProcessor
+// does, and computedValues gives its value.
+func binaryExpressionProcessor(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
+	if node == nil {
+		return newProcessorResult()
+	}
+	if operator := node.ChildByFieldName("operator"); operator == nil || !callGraph.profile.choices[operator.Type()] {
+		return emptyProcessor(node, treeData, currentNamespace, callGraph, metadata)
+	}
+	return processOperands(node, treeData, currentNamespace, callGraph, metadata, noCondition)
+}
+
+// noCondition tells processOperands that a choice has no condition.
+const noCondition = -1
+
+// processOperands processes the children of a choice as emptyProcessor
+// does, and gives the values of its operands, the named children. The
+// operand at the index condition gives no value.
+func processOperands(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata, condition int) processorResult {
+	var operands []operand
+	processChildrenWith(node, treeData, currentNamespace, callGraph, metadata, func(child *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
+		result := processNode(child, treeData, currentNamespace, callGraph, metadata)
+		if child.IsNamed() && !callGraph.profile.ignored[child.Type()] {
+			operands = append(operands, operand{node: child, result: result})
+		}
+		return result
+	})
+
+	result := newProcessorResult()
+	for i, o := range operands {
+		if i != condition {
+			result.addOperand(o.node, o.result)
+		}
+	}
 	return result
 }
 
@@ -485,7 +546,7 @@ func resolveCallArguments(argumentsListNode *sitter.Node, treeData []byte, curre
 		childProcessorResult := processNode(valueNode, treeData, currentNamespace, callGraph, metadata)
 
 		scope := metadata.scope
-		argument := callGraph.assignmentGraph.argumentOf(callGraph.argumentValues(valueNode, childProcessorResult, treeData, currentNamespace, scope))
+		argument := callGraph.assignmentGraph.argumentOf(callGraph.valuesOf(valueNode, childProcessorResult, treeData, currentNamespace, scope))
 		argument.Name = name
 		argument.Properties = callGraph.attach(callGraph.objectOf(valueNode, childProcessorResult, treeData, scope), childNode, currentNamespace)
 		result = append(result, argument)
@@ -494,13 +555,20 @@ func resolveCallArguments(argumentsListNode *sitter.Node, treeData []byte, curre
 	return result
 }
 
-// valuesOf returns the terminal values of an expression and the result of
-// its processor. An operator that computes a new value gives the value of
-// computedValues. A local name that the overlay holds gives the values of
-// the overlay, and a name of the assignment graph the values of
-// boundValues.
+// valuesOf returns the terminal values of an argument, a property or a
+// field from its expression and the result of its processor. A qualified
+// name of the profile gives the value of qualifiedValues. An operator that
+// computes a new value gives the value of computedValues. A local name that
+// the overlay holds gives the values of the overlay, and a name of the
+// assignment graph the values of boundValues. A choice gives the values of
+// each operand, as the operand gives them in an argument, and gives no value
+// when one operand gives none: a choice with a branch of unknown value can
+// take that branch.
 func (cg *CallGraph) valuesOf(expression *sitter.Node, result processorResult, treeData []byte, currentNamespace string, scope scopeID) []*assignmentNode {
 	expression = cg.unwrap(expression)
+	if values, ok := cg.qualifiedValues(expression, treeData, currentNamespace); ok {
+		return values
+	}
 	if values, ok := cg.computedValues(expression, treeData); ok {
 		return values
 	}
@@ -511,6 +579,19 @@ func (cg *CallGraph) valuesOf(expression *sitter.Node, result processorResult, t
 		return values
 	}
 	values := []*assignmentNode{}
+	if result.operands != nil {
+		for _, o := range result.operands {
+			operandValues := cg.valuesOf(o.node, o.result, treeData, currentNamespace, scope)
+			if len(operandValues) == 0 {
+				return []*assignmentNode{}
+			}
+			values = append(values, operandValues...)
+			if len(values) > maxArgumentValues {
+				break
+			}
+		}
+		return values
+	}
 	for _, node := range result.ImmediateAssignments {
 		terminals, ok := cg.operandValues(node, currentNamespace, scope)
 		if !ok {
@@ -545,21 +626,23 @@ func (cg *CallGraph) operandValues(node *assignmentNode, currentNamespace string
 	return o.graph.resolve(local.Namespace), true
 }
 
-// argumentValues returns the values of an argument: the value of a
-// qualified name of the profile, or else the values of the expression. The
-// qualified name gives its value in an argument only, so an assignment and
-// a receiver keep the names of the assignment graph.
-func (cg *CallGraph) argumentValues(expression *sitter.Node, result processorResult, treeData []byte, currentNamespace string, scope scopeID) []*assignmentNode {
-	if qualified := cg.profile.qualifiedValues; qualified != nil {
-		if names, ok := qualified(cg.unwrap(expression), treeData, currentNamespace, cg); ok {
-			values := make([]*assignmentNode, len(names))
-			for i, name := range names {
-				values[i] = cg.assignmentGraph.valueNode(name)
-			}
-			return values
-		}
+// qualifiedValues returns the values of a qualified name of the profile. The
+// name gives these values in an argument only, so an assignment and a
+// receiver keep the names of the assignment graph.
+func (cg *CallGraph) qualifiedValues(expression *sitter.Node, treeData []byte, currentNamespace string) ([]*assignmentNode, bool) {
+	qualified := cg.profile.qualifiedValues
+	if qualified == nil {
+		return nil, false
 	}
-	return cg.valuesOf(expression, result, treeData, currentNamespace, scope)
+	names, ok := qualified(expression, treeData, currentNamespace, cg)
+	if !ok {
+		return nil, false
+	}
+	values := make([]*assignmentNode, len(names))
+	for i, name := range names {
+		values[i] = cg.assignmentGraph.valueNode(name)
+	}
+	return values, true
 }
 
 // computedValues returns the values of an expression that computes a new
@@ -576,11 +659,10 @@ func (cg *CallGraph) computedValues(expression *sitter.Node, treeData []byte) ([
 	}
 	p := cg.profile
 	switch nodeType := expression.Type(); {
+	case p.passesValue(expression):
+		return nil, false
 	case p.unary[nodeType] && expression.ChildCount() > 0 && expression.NamedChildCount() > 0:
-		switch expression.Child(0).Type() {
-		case "+", "&", "*":
-			return nil, false
-		case "-":
+		if expression.Child(0).Type() == "-" {
 			operand := cg.unwrap(expression.NamedChild(int(expression.NamedChildCount()) - 1))
 			if text := operand.Content(treeData); p.literals[operand.Type()] && text != "" && (text[0] == '.' || text[0] >= '0' && text[0] <= '9') {
 				return []*assignmentNode{newAssignmentGraphNode("-"+text, operand)}, true
@@ -596,6 +678,20 @@ func (cg *CallGraph) computedValues(expression *sitter.Node, treeData []byte) ([
 		return []*assignmentNode{}, true
 	}
 	return nil, false
+}
+
+// passesValue reports that node is a unary operator that gives the value of
+// its operand: a unary +, and the & and * of Go. Such an operator gives on
+// the operands of a choice, as +(flag ? 1024 : 2048).
+func (p *languageProfile) passesValue(node *sitter.Node) bool {
+	if !p.unary[node.Type()] || node.ChildCount() == 0 || node.NamedChildCount() == 0 {
+		return false
+	}
+	switch node.Child(0).Type() {
+	case "+", "&", "*":
+		return true
+	}
+	return false
 }
 
 // interpolated reports that a string literal holds an interpolation.
@@ -671,7 +767,7 @@ func variableDeclaratorProcessor(declaratorNode *sitter.Node, treeData []byte, c
 	if declaredVariableNode != nil {
 		declaredVariableNamespace := currentNamespace + namespaceSeparator + declaredVariableNode.Content(treeData)
 		callGraph.recordProperties(declaredVariableNode, declaredValueNode, accumulatedResult, treeData, currentNamespace, metadata.scope, declarationModeOf(declaratorNode))
-		callGraph.recordWrite(declaredVariableNamespace, metadata.scope, declaredValueNode, accumulatedResult, treeData)
+		callGraph.recordWrite(declaredVariableNamespace, metadata.scope, declaredValueNode, accumulatedResult, treeData, currentNamespace)
 		if declaredValueNode != nil && callGraph.hidesOuterBinding(declaredVariableNode.Content(treeData), currentNamespace) && nestedDeclaration(declaratorNode.Parent()) {
 			callGraph.nameWrites().nested[declaredVariableNamespace] = true
 		}
@@ -727,17 +823,33 @@ func processFunctionBody(function *sitter.Node, treeData []byte, namespace strin
 // unwrap returns the node that gives the value of node, as fn for the
 // sequence in (0, fn)().
 func (cg *CallGraph) unwrap(node *sitter.Node) *sitter.Node {
-	transparent := cg.profile.transparent
-	for depth := 0; node != nil && node.NamedChildCount() > 0 && depth <= maxMemberExpressionDepth; depth++ {
-		position, ok := transparent[node.Type()]
-		if !ok {
+	for depth := 0; node != nil && depth <= maxMemberExpressionDepth; depth++ {
+		value := cg.valueChild(node)
+		if value == nil {
 			break
 		}
-		if position == lastChild {
-			node = node.NamedChild(int(node.NamedChildCount()) - 1)
-			continue
-		}
-		node = node.NamedChild(0)
+		node = value
 	}
 	return node
+}
+
+// valueChild returns the named child that gives the value of a transparent
+// node, or nil for any other node. A comment gives no value, as in
+// (x /* why */).
+func (cg *CallGraph) valueChild(node *sitter.Node) *sitter.Node {
+	position, ok := cg.profile.transparent[node.Type()]
+	if !ok {
+		return nil
+	}
+	count := int(node.NamedChildCount())
+	for i := range count {
+		index := i
+		if position == lastChild {
+			index = count - 1 - i
+		}
+		if child := node.NamedChild(index); !cg.profile.ignored[child.Type()] {
+			return child
+		}
+	}
+	return nil
 }

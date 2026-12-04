@@ -18,15 +18,17 @@ var pythonProfile = languageProfile{
 	importBindsRoot:   true,
 	builtins:          langcode.Builtins(langcode.Python),
 	processors: map[string]nodeProcessor{
-		"assignment":           assignmentProcessor,
-		"augmented_assignment": compoundWriteProcessor,
-		"attribute":            attributeProcessor,
-		"binary_operator":      binaryOperatorProcessor,
-		"call":                 callProcessor,
-		"class_definition":     classDefinitionProcessor,
-		"dictionary":           objectLiteralProcessor,
-		"function_definition":  functionDefinitionProcessor,
-		"subscript":            skipResultsProcessor,
+		"assignment":             assignmentProcessor,
+		"augmented_assignment":   compoundWriteProcessor,
+		"attribute":              attributeProcessor,
+		"binary_operator":        binaryOperatorProcessor,
+		"boolean_operator":       binaryExpressionProcessor,
+		"call":                   callProcessor,
+		"class_definition":       classDefinitionProcessor,
+		"conditional_expression": pythonConditionalProcessor,
+		"dictionary":             objectLiteralProcessor,
+		"function_definition":    functionDefinitionProcessor,
+		"subscript":              skipResultsProcessor,
 	},
 	literals: map[string]bool{
 		"false": true, "float": true, "integer": true, "none": true, "string": true, "true": true,
@@ -64,6 +66,7 @@ var pythonProfile = languageProfile{
 	argumentList: "argument_list",
 	unary:        map[string]bool{"not_operator": true, "unary_operator": true},
 	binary:       map[string]bool{"binary_operator": true, "comparison_operator": true},
+	choices:      map[string]bool{"and": true, "or": true},
 	opaque:       map[string]bool{"subscript": true},
 	namedArguments: map[string]namedArgumentShape{
 		"keyword_argument": {name: named("name"), value: named("value"), separator: "="},
@@ -156,6 +159,16 @@ func binaryOperatorProcessor(node *sitter.Node, treeData []byte, currentNamespac
 		processNode(rightNode, treeData, currentNamespace, callGraph, metadata),
 	)
 	return results
+}
+
+// pythonConditionalProcessor gives the values of both branches of
+// a if c else b. Its operands have no field names. The condition, the
+// second operand, gives no value.
+func pythonConditionalProcessor(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
+	if node == nil {
+		return newProcessorResult()
+	}
+	return processOperands(node, treeData, currentNamespace, callGraph, metadata, 1)
 }
 
 func callProcessor(callNode *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {

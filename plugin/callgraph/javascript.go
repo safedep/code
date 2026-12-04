@@ -109,6 +109,7 @@ var ecmascriptProcessors = map[string]nodeProcessor{
 	"arrow_function":                  arrowFunctionProcessor,
 	"assignment_expression":           assignmentProcessor,
 	"augmented_assignment_expression": compoundWriteProcessor,
+	"binary_expression":               binaryExpressionProcessor,
 	"update_expression":               compoundWriteProcessor,
 	"call_expression":                 jsCallExpressionProcessor,
 	"class":                           classExpressionProcessor,
