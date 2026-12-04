@@ -380,6 +380,17 @@ func assignmentProcessor(node *sitter.Node, treeData []byte, currentNamespace st
 	}
 
 	result := processNode(rightNode, treeData, currentNamespace, callGraph, metadata)
+	if leftNode.Type() == "identifier" {
+		// A compound assignment, as n *= 2 in Java, computes the new value.
+		operator := node.ChildByFieldName("operator")
+		compound := operator != nil && operator.Type() != "="
+		for _, assigneeNode := range assigneeNodes {
+			callGraph.recordWrite(assigneeNode.Namespace, metadata.scope, rightNode, result, treeData)
+			if compound {
+				callGraph.nameWrites().unknown[assigneeNode.Namespace] = true
+			}
+		}
+	}
 	mode := assigns
 	if callGraph.profile.assignmentDeclares {
 		mode = declaresLocal
@@ -466,12 +477,19 @@ func resolveCallArguments(argumentsListNode *sitter.Node, treeData []byte, curre
 }
 
 // valuesOf returns the terminal values of an expression and the result of
-// its processor. A local name that the overlay holds gives the values of
-// the overlay. The operands of an expression are its values, as 5 and
-// time//Second for 5 * time.Second, or 1 and 10 for 1 << (10 * (iota + 1)).
+// its processor. An operator that computes a new value gives the value of
+// computedValues. A local name that the overlay holds gives the values of
+// the overlay, and a name of the assignment graph the values of
+// boundValues.
 func (cg *CallGraph) valuesOf(expression *sitter.Node, result processorResult, treeData []byte, currentNamespace string, scope scopeID) []*assignmentNode {
 	expression = cg.unwrap(expression)
+	if values, ok := cg.computedValues(expression, treeData); ok {
+		return values
+	}
 	if values, ok := cg.localValues(expression, treeData, currentNamespace, scope); ok {
+		return values
+	}
+	if values, ok := cg.boundValues(expression, treeData, currentNamespace, scope); ok {
 		return values
 	}
 	values := []*assignmentNode{}
@@ -509,14 +527,11 @@ func (cg *CallGraph) operandValues(node *assignmentNode, currentNamespace string
 	return o.graph.resolve(local.Namespace), true
 }
 
-// argumentValues returns the values of an argument: the value of a unary
-// operator or of a qualified name of the profile, or else the values of
-// the expression. They give their value in an argument only, so an
-// assignment and a receiver keep the names of the assignment graph.
+// argumentValues returns the values of an argument: the value of a
+// qualified name of the profile, or else the values of the expression. The
+// qualified name gives its value in an argument only, so an assignment and
+// a receiver keep the names of the assignment graph.
 func (cg *CallGraph) argumentValues(expression *sitter.Node, result processorResult, treeData []byte, currentNamespace string, scope scopeID) []*assignmentNode {
-	if values, ok := cg.unaryValues(cg.unwrap(expression), treeData); ok {
-		return values
-	}
 	if qualified := cg.profile.qualifiedValues; qualified != nil {
 		if names, ok := qualified(cg.unwrap(expression), treeData, currentNamespace, cg); ok {
 			values := make([]*assignmentNode, len(names))
@@ -529,26 +544,53 @@ func (cg *CallGraph) argumentValues(expression *sitter.Node, result processorRes
 	return cg.valuesOf(expression, result, treeData, currentNamespace, scope)
 }
 
-// unaryValues returns the values of a unary operator of the profile that
-// changes its operand. A minus on a number literal gives the negative
-// literal, as -1. Any other operator that changes the value gives no
-// value, as ! in !x, ~ or ^ in ~x and - in -x. It reports false for any
-// other expression and for an operator that keeps the value, as + and the
-// & and * of Go, so the values of the operand stay.
-func (cg *CallGraph) unaryValues(expression *sitter.Node, treeData []byte) ([]*assignmentNode, bool) {
-	if expression == nil || !cg.profile.unary[expression.Type()] || expression.ChildCount() == 0 || expression.NamedChildCount() == 0 {
+// computedValues returns the values of an expression that computes a new
+// value from its operands, which the file cannot know. A minus on a number
+// literal gives the negative literal, as -1. Any other unary operator that
+// changes the value, as !x, ~x, ^x, -x or <-ch, a binary operator, as
+// 1024 * 2, 1 << 11 or "sha" + "1", and a string with an interpolation,
+// as `md${n}`, give no value. It reports false for any other expression,
+// and for an operator that gives the value of an operand: a unary +, the &
+// and * of Go, and the ||, && and ?? of JavaScript.
+func (cg *CallGraph) computedValues(expression *sitter.Node, treeData []byte) ([]*assignmentNode, bool) {
+	if expression == nil {
 		return nil, false
 	}
-	switch expression.Child(0).Type() {
-	case "+", "&", "*":
-		return nil, false
-	case "-":
-		operand := cg.unwrap(expression.NamedChild(int(expression.NamedChildCount()) - 1))
-		if text := operand.Content(treeData); cg.profile.literals[operand.Type()] && text != "" && (text[0] == '.' || text[0] >= '0' && text[0] <= '9') {
-			return []*assignmentNode{newAssignmentGraphNode("-"+text, operand)}, true
+	p := cg.profile
+	switch nodeType := expression.Type(); {
+	case p.unary[nodeType] && expression.ChildCount() > 0 && expression.NamedChildCount() > 0:
+		switch expression.Child(0).Type() {
+		case "+", "&", "*":
+			return nil, false
+		case "-":
+			operand := cg.unwrap(expression.NamedChild(int(expression.NamedChildCount()) - 1))
+			if text := operand.Content(treeData); p.literals[operand.Type()] && text != "" && (text[0] == '.' || text[0] >= '0' && text[0] <= '9') {
+				return []*assignmentNode{newAssignmentGraphNode("-"+text, operand)}, true
+			}
+		}
+		return []*assignmentNode{}, true
+	case p.binary[nodeType]:
+		if operator := expression.ChildByFieldName("operator"); operator != nil && p.choices[operator.Type()] {
+			return nil, false
+		}
+		return []*assignmentNode{}, true
+	case p.strings.literals[nodeType] && p.interpolated(expression):
+		return []*assignmentNode{}, true
+	}
+	return nil, false
+}
+
+// interpolated reports that a string literal holds an interpolation.
+func (p *languageProfile) interpolated(literal *sitter.Node) bool {
+	if len(p.strings.interpolations) == 0 {
+		return false
+	}
+	for i := range int(literal.NamedChildCount()) {
+		if p.strings.interpolations[literal.NamedChild(i).Type()] {
+			return true
 		}
 	}
-	return []*assignmentNode{}, true
+	return false
 }
 
 // searchSymbolInScopeChain finds symbol in the scope chain of the
@@ -611,6 +653,10 @@ func variableDeclaratorProcessor(declaratorNode *sitter.Node, treeData []byte, c
 	if declaredVariableNode != nil {
 		declaredVariableNamespace := currentNamespace + namespaceSeparator + declaredVariableNode.Content(treeData)
 		callGraph.recordProperties(declaredVariableNode, declaredValueNode, accumulatedResult, treeData, currentNamespace, metadata.scope, declarationModeOf(declaratorNode))
+		callGraph.recordWrite(declaredVariableNamespace, metadata.scope, declaredValueNode, accumulatedResult, treeData)
+		if declaredValueNode != nil && callGraph.hidesOuterBinding(declaredVariableNode.Content(treeData), currentNamespace) && nestedDeclaration(declaratorNode.Parent()) {
+			callGraph.nameWrites().nested[declaredVariableNamespace] = true
+		}
 
 		for _, immediateAssignment := range accumulatedResult.ImmediateAssignments {
 			callGraph.assignmentGraph.addAssignment(

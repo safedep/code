@@ -46,6 +46,7 @@ var javaProfile = languageProfile{
 		"type_arguments":                  skippedProcessor,
 		"type_identifier":                 skippedProcessor,
 		"type_pattern":                    javaDeclarationProcessor,
+		"update_expression":               compoundWriteProcessor,
 		"variable_declarator":             variableDeclaratorProcessor,
 	},
 	literals: map[string]bool{
@@ -72,6 +73,7 @@ var javaProfile = languageProfile{
 	},
 	argumentList:    "argument_list",
 	unary:           map[string]bool{"unary_expression": true},
+	binary:          map[string]bool{"binary_expression": true},
 	qualifiedValues: javaQualifiedValues,
 }
 

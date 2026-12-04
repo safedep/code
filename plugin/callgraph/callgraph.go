@@ -183,9 +183,11 @@ type CallGraph struct {
 	// locals is the overlay of the values of local names. It is nil until
 	// a processor binds a local name, and build drops it at the end.
 	locals *valueOverlay
-	// types holds the declared types of the Java names of the file. It is
-	// nil until a processor records one, and build drops it at the end.
-	types *declaredTypes
+	// types holds the declared types of the Java names of the file, and
+	// writes what the writes of the file tell about its names. Each is nil
+	// until a processor records something, and build drops it at the end.
+	types  *declaredTypes
+	writes *nameWrites
 	// attachedProperties counts the properties that the arguments hold.
 	attachedProperties int
 	classConstructors  map[string]bool
@@ -274,7 +276,7 @@ type DfsResultItem struct {
 	Text          string
 	Kind          CallKind
 	Arguments     []CallArgument
-	ReceiverTypes []string
+	ReceiverTypes []string `json:",omitempty"`
 	Depth         int
 	Terminal      bool
 }

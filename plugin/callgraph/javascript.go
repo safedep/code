@@ -75,6 +75,9 @@ func ecmascriptProfile(code, signatureFallback core.LanguageCode) languageProfil
 			interpolations: map[string]bool{"template_substitution": true},
 		},
 		argumentList: "arguments",
+		unary:        map[string]bool{"unary_expression": true},
+		binary:       map[string]bool{"binary_expression": true},
+		choices:      map[string]bool{"||": true, "&&": true, "??": true},
 		functionLiterals: map[string]bool{
 			"function_expression": true,
 			"function":            true,
@@ -102,12 +105,14 @@ func ecmascriptProfile(code, signatureFallback core.LanguageCode) languageProfil
 // ecmascriptProcessors skip the type-level nodes of TypeScript, so a type
 // gives no call edge.
 var ecmascriptProcessors = map[string]nodeProcessor{
-	"arrow_function":        arrowFunctionProcessor,
-	"assignment_expression": assignmentProcessor,
-	"call_expression":       jsCallExpressionProcessor,
-	"class":                 classExpressionProcessor,
-	"class_declaration":     classDefinitionProcessor,
-	"function_declaration":  functionDefinitionProcessor,
+	"arrow_function":                  arrowFunctionProcessor,
+	"assignment_expression":           assignmentProcessor,
+	"augmented_assignment_expression": compoundWriteProcessor,
+	"update_expression":               compoundWriteProcessor,
+	"call_expression":                 jsCallExpressionProcessor,
+	"class":                           classExpressionProcessor,
+	"class_declaration":               classDefinitionProcessor,
+	"function_declaration":            functionDefinitionProcessor,
 	// A generator declaration has no edge of its own today. It still gets
 	// an overlay scope of its own.
 	"generator_function_declaration": functionLiteralProcessor,

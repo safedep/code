@@ -72,7 +72,7 @@ func (sm *SignatureMatcher) MatchSignatures(cg *CallGraph) ([]SignatureMatchResu
 
 	dfsResults := cg.DFS()
 
-	if cg.LimitExceeded() {
+	if cg.cutsEdges() {
 		log.Warnf("CallGraph for %s was truncated by %v, signature matching may be incomplete", cg.FileName, cg.Truncations())
 	}
 

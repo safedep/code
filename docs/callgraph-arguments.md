@@ -60,7 +60,7 @@ length, ok := options.Property("modulusLength")
 `Values` holds the terminal values of the argument:
 
 - a literal, as `2048` or `"RSA"`, with `Literal` set. A minus on a number literal gives the negative
-  literal, as `-1`, in Go, Java and Python;
+  literal, as `-1`;
 - a call or a name of an import, as `crypto//elliptic//P256` for `elliptic.P256()` and
   `crypto//rand//Reader` for `rand.Reader`;
 - the type of a Go composite literal of an imported type, as `crypto//tls//Config` for
@@ -68,14 +68,22 @@ length, ok := options.Property("modulusLength")
 - a qualified Java constant, as `org//example//Names//TLS` for `Names.TLS`;
 - the values of a local name that the same function or the file sets, as `2048` for `bits` after
   `bits := 2048` in Go;
-- the operands of an expression, as `5` and `time//Second` for `5 * time.Second`;
-- a name that the file does not bind, as `a.go//gen//bits` for a parameter `bits`.
+- the values of either operand of `||`, `&&` and `??` in JavaScript, and of either branch of a
+  conditional expression;
+- in Go, a name that the file does not bind, as `a.go//gen//bits` for a parameter `bits`.
 
 **Empty `Values` means unknown.** The argument has no value that the file can give, or it has more
-values than the model keeps. It never means that the value is absent. In Go, Java and Python, an
-operator that changes its operand gives no value, as `!secure`, `~mask`, `^mask`, `-x` and `<-ch`.
-JavaScript gives the values of the operand. A consumer must treat empty
-values as "not known", and must treat two or more values as "one of these".
+values than the model keeps. It never means that the value is absent. These give no value:
+
+- an operator that computes a new value, as `!secure`, `~mask`, `^mask`, `-x`, `<-ch`, `1024 * 2`,
+  `1 << 11` or `"sha" + "1"`, and a string with an interpolation, as `` `md${n}` `` or `f"sha{n}"`;
+- a name that a declaration of an inner scope hides, as a parameter, a loop variable, a `with` or
+  `catch` target, a lambda parameter or a destructured name of the same name as an outer variable;
+- a name that a write of unknown value sets, as `n = pick()`, `n *= 2`, `n++` or, in Go, `fill(&n)`.
+  The order of the writes is not modelled, so the name gives no value for every use.
+
+A consumer must treat empty values as "not known", and must treat two or more values as "one of
+these".
 
 ### Properties
 
@@ -84,7 +92,9 @@ Python, that the argument is or that a local name in the argument holds, as `mod
 `generateKeyPairSync('rsa', { modulusLength: 2048 })`. Each property is a `CallArgument` with a `Name`,
 its `Values` and its nested `Properties`. `as` and `satisfies` are transparent. A shorthand
 `{ modulusLength }` reads the name, and a spread of a local name copies the properties that the name
-holds.
+holds. A spread of an unknown object drops the properties before it, since it can replace them. A write
+to a member of the name, as `o.modulusLength = 1024` or `o["alg"] = "none"`, or a write of a value that
+is no object, drops the object of the name.
 
 `Properties` is nil for any other argument. An empty object gives an empty slice, which JSON drops.
 
@@ -177,8 +187,13 @@ and only argument values are partial. It holds for `TruncationLocalValues`. An i
 
 Every language:
 
-- Block scope is not modelled. A name of an inner block shares the key of its function.
+- Block scope is not modelled. A name of an inner block shares the key of its function. A
+  declaration of a nested block with a value, as `bits := 512` in `if x { ... }`, keeps the values of
+  the outer name that it hides, so a use after the block has both.
 - A name with two writes has two values. The order of the writes is not modelled.
+- An alias of an object, as `o4 = o3`, is not followed: a write to a member of `o4` leaves the object of
+  `o3` as it is. A call that changes an object, as `Object.assign(o, ...)`, `o.update(...)` or
+  `mutate(o)`, and `delete o.x` leave the properties stale.
 - A value from another file, a parameter or a field of the object is out of reach.
 
 Go:
@@ -194,7 +209,7 @@ JavaScript and TypeScript:
 
 - An object gives no property for a computed key, a key with an escape, a method, a spread of a name
   that holds no recorded object, an object in a ternary, in `opts || {}` or in an array,
-  `Object.assign`, a write to a member as `o.b = 2`, `<any>{}` of TypeScript, and a use before the
+  `Object.assign`, `<any>{}` of TypeScript, and a use before the
   declaration.
 - A shorthand property reads the assignment graph of the file, not the values of local names.
 
@@ -203,6 +218,10 @@ Python:
 - `**kwargs`, `**{...}` and `dict(alg=...)` give no keyword argument or property.
 - A name that a comprehension, a local function or class, a `def` or an `import` declares, and a
   `global` or `nonlocal` statement, are not modelled.
+- A method reads an attribute of its class body as if it were a name of the method, as `bits` in
+  `class C: bits = 512` for a method of `C`.
+- A parameter or a loop variable at the top of a module, or of a lambda that shares the scope of its
+  outer name, does not hide the outer name.
 
 Java:
 

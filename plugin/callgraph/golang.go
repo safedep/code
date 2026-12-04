@@ -19,10 +19,13 @@ var goProfile = languageProfile{
 	builtins:           langcode.Builtins(langcode.Go),
 	processors: map[string]nodeProcessor{
 		"assignment_statement":       goBindingProcessor,
+		"binary_expression":          goOperatorProcessor,
+		"dec_statement":              goIncrementProcessor,
 		"call_expression":            goCallExpressionProcessor,
 		"composite_literal":          goCompositeLiteralProcessor,
 		"const_spec":                 goBindingProcessor,
 		"func_literal":               goFuncLiteralProcessor,
+		"inc_statement":              goIncrementProcessor,
 		"function_declaration":       functionDefinitionProcessor,
 		"method_declaration":         goMethodDeclarationProcessor,
 		"range_clause":               goBindingProcessor,
@@ -34,7 +37,7 @@ var goProfile = languageProfile{
 		"type_conversion_expression": goTypeConversionProcessor,
 		"type_identifier":            skippedProcessor,
 		"type_switch_statement":      goBindingProcessor,
-		"unary_expression":           goUnaryProcessor,
+		"unary_expression":           goOperatorProcessor,
 		"var_spec":                   goBindingProcessor,
 	},
 	literals: map[string]bool{
@@ -57,6 +60,7 @@ var goProfile = languageProfile{
 		"selector_expression": {object: named("operand"), name: named("field")},
 	},
 	unary:            map[string]bool{"unary_expression": true},
+	binary:           map[string]bool{"binary_expression": true},
 	argumentList:     "argument_list",
 	functionLiterals: map[string]bool{"func_literal": true},
 	valueRoots:       map[string]bool{"call_expression": true, "composite_literal": true, "unary_expression": true, "type_assertion_expression": true},
@@ -135,6 +139,12 @@ func goBindingProcessor(node *sitter.Node, treeData []byte, currentNamespace str
 	}
 	binding, ok := goBindingOf(node)
 	if !ok {
+		if node.Type() == "assignment_statement" {
+			// A compound assignment, as n *= 2, computes the new value.
+			for _, name := range ts.NamedChildren(node.ChildByFieldName("left")) {
+				callGraph.unknownLocal(name, treeData, metadata.scope)
+			}
+		}
 		return processChildren(node, treeData, currentNamespace, callGraph, metadata)
 	}
 
@@ -150,7 +160,12 @@ func goBindingProcessor(node *sitter.Node, treeData []byte, currentNamespace str
 	if binding.declares {
 		binding.declare(treeData, metadata.scope, callGraph)
 	}
+	// A write with more names than values, as n, err = f(), writes values
+	// that the file cannot know.
 	if len(walk.values) != len(binding.names) {
+		for _, name := range binding.names {
+			callGraph.unknownLocal(name, treeData, metadata.scope)
+		}
 		return result
 	}
 	for i, name := range binding.names {
@@ -161,13 +176,56 @@ func goBindingProcessor(node *sitter.Node, treeData []byte, currentNamespace str
 		// The assignment graph gives an unbound name of the function as its
 		// own value, so n = n * 2 reads n back. It is no value of n.
 		self := currentNamespace + namespaceSeparator + name.Content(treeData)
+		bound := false
 		for _, value := range walk.values[i] {
 			if value.Namespace != self {
 				callGraph.locals.bind(key, name, value)
+				bound = true
 			}
+		}
+		if !bound {
+			callGraph.locals.saturated[key] = true
+			continue
+		}
+		if !binding.declares {
+			continue
+		}
+		if outer, ok := callGraph.locals.outer(key, name, treeData, metadata.scope); ok && goNested(node) {
+			callGraph.locals.keepOuter(key, name, outer)
 		}
 	}
 	return result
+}
+
+// goIncrementProcessor makes the name of n++ or n-- give no value.
+func goIncrementProcessor(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
+	if node == nil {
+		return newProcessorResult()
+	}
+	if node.NamedChildCount() > 0 {
+		callGraph.unknownLocal(callGraph.unwrap(node.NamedChild(0)), treeData, metadata.scope)
+	}
+	return processChildren(node, treeData, currentNamespace, callGraph, metadata)
+}
+
+// goNested reports that a declaration sits in a block of its function, as
+// bits := 512 in if x { ... }, or in the header of an if, a for or a
+// switch. Block scope is not modelled, so such a name keeps the values of
+// the outer name that it hides for some uses only.
+func goNested(declaration *sitter.Node) bool {
+	for node := declaration.Parent(); node != nil; node = node.Parent() {
+		switch node.Type() {
+		case "function_declaration", "method_declaration", "func_literal", "source_file":
+			return false
+		case "block":
+			parent := node.Parent()
+			return parent == nil || !slices.Contains([]string{"function_declaration", "method_declaration", "func_literal"}, parent.Type())
+		case "var_declaration", "const_declaration", "var_spec_list", "expression_list":
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 // declare declares each name of the binding with no value.
@@ -593,15 +651,20 @@ func goFieldName(key *sitter.Node, treeData []byte) string {
 	return ""
 }
 
-// goUnaryProcessor gives the value of a unary operator as unaryValues
+// goOperatorProcessor gives the value of an operator as computedValues
 // does, so a local name that the operator sets gets it too: the values of
 // the operand of &, * and +, as crypto//tls//Config for &tls.Config{}, a
-// negative literal for -1, and no value for !secure, ^mask, -x or <-ch.
-func goUnaryProcessor(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
+// negative literal for -1, and no value for !secure, ^mask, -x, <-ch or
+// n * 2. The address of a local name, as &n, can write the name, so the
+// name gives no value from then on.
+func goOperatorProcessor(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
 	if node == nil {
 		return newProcessorResult()
 	}
-	values, changed := callGraph.unaryValues(node, treeData)
+	if node.Type() == "unary_expression" && node.Child(0).Type() == "&" {
+		callGraph.unknownLocal(callGraph.unwrap(node.ChildByFieldName("operand")), treeData, metadata.scope)
+	}
+	values, changed := callGraph.computedValues(node, treeData)
 	if !changed {
 		return emptyProcessor(node, treeData, currentNamespace, callGraph, metadata)
 	}

@@ -185,6 +185,12 @@ func (cg *CallGraph) LimitExceeded() bool {
 	return len(cg.truncations) > 0
 }
 
+// cutsEdges reports that the build hit a limit that cuts edges or
+// unresolved records. A limit of the argument values keeps them whole.
+func (cg *CallGraph) cutsEdges() bool {
+	return slices.ContainsFunc(cg.truncations, func(t Truncation) bool { return !t.Kind.KeepsEdges() })
+}
+
 // ClipText bounds the text of a record to maxSiteText bytes, at a rune
 // start.
 func ClipText(text string) string {

@@ -95,8 +95,18 @@ type valueOverlay struct {
 	objects map[string]*object
 
 	// saturated holds the keys of the names and the objects past
-	// maxLocalValues. They give no value.
+	// maxLocalValues, and of the Go names that a write of unknown value
+	// sets. They give no value.
 	saturated map[string]bool
+
+	// hides holds, for the key of a declaration that hides a name of the
+	// assignment graph, as a parameter of the name of an outer variable,
+	// the namespace of the binding that it hides. written holds each
+	// binding of the assignment graph and each scope that writes it: such a
+	// scope does not hide the binding, as two callbacks of one namespace
+	// share it.
+	hides   map[string]string
+	written map[scopedBinding]bool
 
 	// namesFull and objectsFull mark an overlay past maxOverlayNodes or
 	// maxOverlayObjects. A declaration past the limit is lost, so the
@@ -113,7 +123,29 @@ func newValueOverlay(cg *CallGraph) *valueOverlay {
 		graph:     graph,
 		scopes:    []overlayScope{{namespace: cg.FileName}},
 		saturated: make(map[string]bool),
+		hides:     make(map[string]string),
+		written:   make(map[scopedBinding]bool),
 	}
+}
+
+// scopedBinding is a binding of the assignment graph and a scope that
+// writes it.
+type scopedBinding struct {
+	namespace string
+	scope     scopeID
+}
+
+// scopeOf returns the scope of a key of the graph.
+func (o *valueOverlay) scopeOf(key string) (scopeID, bool) {
+	id, _, ok := strings.Cut(key, namespaceSeparator)
+	if !ok {
+		return noScope, false
+	}
+	scope, err := strconv.Atoi(id)
+	if err != nil || scope < 0 || scope >= len(o.scopes) {
+		return noScope, false
+	}
+	return scopeID(scope), true
 }
 
 // newScope adds a scope below parent, or gives noScope past maxScopeDepth.
@@ -134,10 +166,9 @@ func (o *valueOverlay) key(scope scopeID, name string) string {
 // of the call graph, not the key of the overlay.
 func (o *valueOverlay) truncate(key string, nameNode *sitter.Node) {
 	namespace := key
-	if id, name, ok := strings.Cut(key, namespaceSeparator); ok {
-		if scope, err := strconv.Atoi(id); err == nil && scope >= 0 && scope < len(o.scopes) {
-			namespace = o.scopes[scope].namespace + namespaceSeparator + name
-		}
+	if scope, ok := o.scopeOf(key); ok {
+		_, name, _ := strings.Cut(key, namespaceSeparator)
+		namespace = o.scopes[scope].namespace + namespaceSeparator + name
 	}
 	o.graph.truncations.add(TruncationLocalValues, namespace, nameNode)
 }
@@ -369,13 +400,59 @@ func (cg *CallGraph) declareParameters(function *sitter.Node, treeData []byte, c
 // scope or an import of the same name can give a wrong value through it.
 // Any other local name takes no room in the overlay: the scope chain finds
 // nothing for it either way.
+//
+// In a language whose names bind in the assignment graph, a name of the
+// graph that another scope writes is an outer name too: the declaration
+// records the binding that it hides, so the name gives no value of it.
 func (cg *CallGraph) declareLocal(name *sitter.Node, treeData []byte, currentNamespace string, scope scopeID) {
 	if scope == noScope {
 		return
 	}
 	text := name.Content(treeData)
-	if _, outer := cg.locals.local(text, scope); outer || cg.profile.localValues && cg.importName(text, currentNamespace) {
-		cg.locals.declare(cg.locals.key(scope, text), name)
+	hidden := ""
+	if !cg.profile.localValues {
+		if binding, ok := searchSymbolInScopeChain(text, currentNamespace, cg); ok && !cg.locals.written[scopedBinding{binding.Namespace, scope}] {
+			hidden = binding.Namespace
+		}
+	}
+	if _, outer := cg.locals.local(text, scope); outer || hidden != "" || cg.profile.localValues && cg.importName(text, currentNamespace) {
+		key := cg.locals.key(scope, text)
+		cg.locals.declare(key, name)
+		if hidden != "" {
+			cg.locals.hides[key] = hidden
+		}
+	}
+}
+
+// outer returns the name of an outer scope that key hides.
+func (o *valueOverlay) outer(key string, nameNode *sitter.Node, treeData []byte, scope scopeID) (*assignmentNode, bool) {
+	if scope == noScope || scope == fileScope {
+		return nil, false
+	}
+	outer, ok := o.local(nameNode.Content(treeData), o.scopes[scope].parent)
+	return outer, ok && outer.Namespace != key
+}
+
+// keepOuter adds the outer name that key hides to the values of key. A
+// declaration of a nested block hides the outer name for some uses only,
+// as block scope is not modelled.
+func (o *valueOverlay) keepOuter(key string, nameNode *sitter.Node, outer *assignmentNode) {
+	if o.saturated[outer.Namespace] {
+		o.saturated[key] = true
+		return
+	}
+	o.bind(key, nameNode, outer)
+}
+
+// unknownLocal makes a local name of the overlay give no value, as n after
+// n *= 2, n++ or fill(&n).
+func (cg *CallGraph) unknownLocal(name *sitter.Node, treeData []byte, scope scopeID) {
+	o := cg.locals
+	if o == nil || name == nil || name.Type() != "identifier" {
+		return
+	}
+	if node, ok := o.local(name.Content(treeData), scope); ok {
+		o.saturated[node.Namespace] = true
 	}
 }
 

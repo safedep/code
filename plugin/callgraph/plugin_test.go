@@ -95,7 +95,7 @@ var testcases = []callgraphTestcase{
 				{"print", [][]string{{"\"Called deepest_method\""}}},
 			},
 			"testClass.py//TesterClass//aboutme": {
-				{"print", [][]string{{"f\"Name: {self.name}\""}}},
+				{"print", [][]string{{}}},
 			},
 			"testClass.py//ClassA":       {},
 			"testClass.py//ClassA//self": {},
@@ -196,7 +196,7 @@ var testcases = []callgraphTestcase{
 			"testFunctions.py//factorial": {
 				{
 					"testFunctions.py//factorial", [][]string{
-						{"testFunctions.py//factorial//x", "1"},
+						{},
 					},
 				},
 			},
@@ -368,11 +368,11 @@ var testcases = []callgraphTestcase{
 				{"Math//random", [][]string{}},
 				{"Math//random", [][]string{}},
 				{"java//awt//Canvas//setSize", [][]string{
-					{"32", "64"},
+					{},
 					{"55", "99"},
 				}},
 				{"java//awt//ScrollPane//setSize", [][]string{
-					{"32", "64"},
+					{},
 					{"55", "99"},
 				}},
 				{"java//awt//Canvas//prop//subprop//subsubprop//getSomething", [][]string{}},

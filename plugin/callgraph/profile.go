@@ -120,9 +120,13 @@ type languageProfile struct {
 	localValues        bool
 	assignmentDeclares bool
 
-	// unary are the node types of a unary operator, as -1 or !x. An
-	// argument that is one gives the value of unaryValues.
-	unary map[string]bool
+	// unary and binary are the node types of the operators, as -1, !x or
+	// a * b, and choices the binary operators that give the value of an
+	// operand, as || in JavaScript. A value that one computes gives the
+	// value of computedValues.
+	unary   map[string]bool
+	binary  map[string]bool
+	choices map[string]bool
 
 	// qualifiedValues gives the values of a qualified name in an
 	// argument, as a constant of a class in Java. It can be nil.

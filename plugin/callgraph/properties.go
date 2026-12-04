@@ -139,17 +139,18 @@ func withinDepth(properties []CallArgument, levels int) []CallArgument {
 // dictionary one time, as skipResultsProcessor does, and gives the object.
 // A pair with a plain key gives a property with the values of its value. A
 // shorthand reads the name, and a spread of a local name copies the
-// properties that the name holds. A later key replaces an earlier one. The
-// object gives no value, so the edges do not change.
+// properties that the name holds. A spread of an unknown object drops the
+// properties before it. A later key replaces an earlier one. The object
+// gives no value, so the edges do not change.
 //
-// Known gaps, each one a missing property and never a wrong one: a
-// computed key, a key with an escape, a method, a spread of a name that
-// holds no recorded object or of an object literal (the properties around
-// it read as sure), dict(alg=...) and **kw in Python, a comprehension, an
-// object in a ternary, in opts || {} or in an array, Object.assign, a write
-// to a member as o.b = 2 or o['z'] = 3, o.update(), the first name of
-// y = z = {}, a walrus or a tuple assignment of an object, <any>{} of
-// TypeScript, and a use before the declaration.
+// Known gaps, each one a missing property: a computed key, a key with an
+// escape, a method, a spread of an object literal, dict(alg=...) in
+// Python, a comprehension, an object in a ternary, in opts || {} or in an
+// array, the first name of y = z = {}, a walrus or a tuple assignment of
+// an object, <any>{} of TypeScript, and a use before the declaration. A
+// call that changes an object, as Object.assign(o, ...), o.update(...) or
+// mutate(o), delete o.x, and a write to a member of an alias, as o4.x = 1
+// after o4 = o3, leave the properties stale.
 func objectLiteralProcessor(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
 	result := newProcessorResult()
 	if node == nil {
@@ -181,11 +182,18 @@ func objectLiteralProcessor(node *sitter.Node, treeData []byte, currentNamespace
 		case shape.shorthand:
 			o.set(callGraph.shorthandProperty(member, treeData, currentNamespace, scope))
 		case shape.spread:
+			var spreadObject *object
 			if spread := callGraph.unwrap(member.NamedChild(0)); spread != nil && spread.Type() == "identifier" {
-				if spreadObject := callGraph.locals.objectOf(spread.Content(treeData), scope); spreadObject != nil {
-					for _, property := range spreadObject.properties {
-						o.set(property)
-					}
+				spreadObject = callGraph.locals.objectOf(spread.Content(treeData), scope)
+			}
+			// A spread of an unknown object can replace each property
+			// before it, so they are dropped.
+			if spreadObject == nil {
+				o = newObject()
+			}
+			if spreadObject != nil {
+				for _, property := range spreadObject.properties {
+					o.set(property)
 				}
 			}
 		}
@@ -211,7 +219,9 @@ func nestedProperties(o *object) []CallArgument {
 func (cg *CallGraph) shorthandProperty(shorthand *sitter.Node, treeData []byte, currentNamespace string, scope scopeID) CallArgument {
 	name := shorthand.Content(treeData)
 	property := CallArgument{Name: name, Values: []ArgumentValue{}}
-	if binding, ok := searchSymbolInScopeChain(name, currentNamespace, cg); ok {
+	if values, ok := cg.nameValues(name, currentNamespace, scope); ok {
+		property.Values = cg.assignmentGraph.argumentOf(values).Values
+	} else if binding, ok := searchSymbolInScopeChain(name, currentNamespace, cg); ok {
 		property.Values = cg.assignmentGraph.argumentOf(cg.assignmentGraph.resolve(binding.Namespace)).Values
 	}
 	property.Properties = nestedProperties(cg.locals.objectOf(name, scope))
@@ -285,6 +295,10 @@ func (cg *CallGraph) recordProperties(left, value *sitter.Node, result processor
 		return
 	}
 	o := cg.objectOf(value, result, treeData, scope)
+	if _, member := cg.profile.members[left.Type()]; member {
+		cg.dropObjectOf(left, treeData, scope)
+		return
+	}
 	if left.Type() != "identifier" {
 		if mode != assigns {
 			for _, name := range declaredNames(left) {
@@ -309,14 +323,49 @@ func (cg *CallGraph) recordProperties(left, value *sitter.Node, result processor
 			cg.locals.declare(key, left)
 			return
 		}
+		// Block scope is not modelled: a name of a nested block hides the
+		// object of the outer name for some uses only, so it keeps it too.
+		if o != nil {
+			if outer := cg.locals.objectOf(name, scope); outer != nil {
+				if declarator := left.Parent(); declarator != nil && nestedDeclaration(declarator.Parent()) {
+					cg.locals.record(key, left, outer)
+				}
+			}
+		}
 	}
 	if o == nil {
+		// A write of no object makes the recorded object stale.
+		if cg.locals.objects[key] != nil {
+			cg.locals.drop(key, left)
+			return
+		}
 		if mode != assigns {
 			cg.declareLocal(left, treeData, currentNamespace, scope)
 		}
 		return
 	}
 	cg.locals.record(key, left, o)
+}
+
+// dropObjectOf drops the object of the name at the root of a member that
+// the file writes, as o for o.modulusLength = 1024 or o["alg"] = "none".
+// The model does not follow a write to a member, so the properties of the
+// name would be stale.
+func (cg *CallGraph) dropObjectOf(member *sitter.Node, treeData []byte, scope scopeID) {
+	root := member
+	for depth := 0; root != nil && depth <= maxMemberExpressionDepth; depth++ {
+		shape, ok := cg.profile.members[root.Type()]
+		if !ok {
+			break
+		}
+		root = cg.unwrap(shape.object.of(root))
+	}
+	if root == nil || root.Type() != "identifier" {
+		return
+	}
+	if node, ok := cg.locals.local(root.Content(treeData), scope); ok && cg.locals.objects[node.Namespace] != nil {
+		cg.locals.drop(node.Namespace, root)
+	}
 }
 
 // propertyName returns the name of a property key: the runtime name of a

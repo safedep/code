@@ -404,11 +404,11 @@ func TestGoArgumentGivesTheImportedCallOrName(t *testing.T) {
 			want:    []CallArgument{{Values: []ArgumentValue{}}, value("a.go//main//Size")},
 		},
 		{
-			name:    "product of a literal and a constant of an import",
+			name:    "product of a literal and a constant of an import gives no value",
 			imports: "\t\"time\"\n",
 			body:    "func main() {\n\ttime.Sleep(5 * time.Second)\n}\n",
 			callee:  "time//Sleep",
-			want:    []CallArgument{{Values: []ArgumentValue{literalValue("5"), {Namespace: "time//Second"}}}},
+			want:    []CallArgument{{Values: []ArgumentValue{}}},
 		},
 	}
 	for _, tc := range cases {
@@ -473,7 +473,7 @@ func TestGoLocalNameGivesItsValue(t *testing.T) {
 		{name: "two names and one call", body: "func main() {\n\tk, err := rsa.GenerateKey(rand.Reader, 2048)\n\tecdsa.GenerateKey(k, err)\n}\n", callee: "ecdsa//GenerateKey", index: 0, want: value("a.go//main//k")},
 		{name: "name of a name", body: "func main() {\n\ta := 2048\n\tb := a\n\trsa.GenerateKey(rand.Reader, b)\n}\n", callee: "rsa//GenerateKey", index: 1, want: literal("2048")},
 		{name: "two writes", body: "func main() {\n\tbits := 1024\n\tbits = 4096\n\trsa.GenerateKey(rand.Reader, bits)\n}\n", callee: "rsa//GenerateKey", index: 1, want: []ArgumentValue{literalValue("1024"), literalValue("4096")}},
-		{name: "assignment with an operator", body: "func main() {\n\tbits := 1024\n\tbits += 1024\n\trsa.GenerateKey(rand.Reader, bits)\n}\n", callee: "rsa//GenerateKey", index: 1, want: literal("1024")},
+		{name: "assignment with an operator", body: "func main() {\n\tbits := 1024\n\tbits += 1024\n\trsa.GenerateKey(rand.Reader, bits)\n}\n", callee: "rsa//GenerateKey", index: 1, want: value("a.go//main//bits")},
 		{name: "parameter", body: "func gen(bits int) {\n\trsa.GenerateKey(rand.Reader, bits)\n}\n", callee: "rsa//GenerateKey", index: 1, want: value("a.go//gen//bits")},
 		{name: "cycle", body: "func main() {\n\tx := y\n\ty := x\n\trsa.GenerateKey(rand.Reader, x)\n}\n", callee: "rsa//GenerateKey", index: 1, want: value("a.go//main//y")},
 		{name: "method", body: "type G struct{}\n\nfunc (g G) gen() {\n\tbits := 2048\n\trsa.GenerateKey(rand.Reader, bits)\n}\n", callee: "rsa//GenerateKey", index: 1, want: literal("2048")},
@@ -481,19 +481,19 @@ func TestGoLocalNameGivesItsValue(t *testing.T) {
 		{name: "parameter hides a file constant", body: "const bits = 2048\n\nfunc param(bits int) {\n\trsa.GenerateKey(rand.Reader, bits)\n}\n", callee: "rsa//GenerateKey", index: 1, want: value("a.go//bits")},
 		{name: "negation of a local", body: "func main() {\n\tok := true\n\tbad := !ok\n\trsa.GenerateKey(rand.Reader, bad)\n}\n", callee: "rsa//GenerateKey", index: 1, want: value("a.go//main//bad")},
 		{name: "receive from a channel", body: "func main(ch chan int) {\n\tbits := <-ch\n\trsa.GenerateKey(rand.Reader, bits)\n}\n", callee: "rsa//GenerateKey", index: 1, want: value("a.go//main//bits")},
-		{name: "address of a local", body: "func main() {\n\tbits := 2048\n\trsa.GenerateKey(rand.Reader, &bits)\n}\n", callee: "rsa//GenerateKey", index: 1, want: literal("2048")},
+		{name: "address of a local", body: "func main() {\n\tbits := 2048\n\trsa.GenerateKey(rand.Reader, &bits)\n}\n", callee: "rsa//GenerateKey", index: 1, want: value("a.go//main//bits")},
 		{name: "write to a parameter stays in its function", body: "const bits = 2048\n\nfunc param(bits int) {\n\tbits = 5\n}\n\nfunc main() {\n\trsa.GenerateKey(rand.Reader, bits)\n}\n", callee: "rsa//GenerateKey", index: 1, want: literal("2048")},
 		{name: "named result hides a file constant", body: "const bits = 2048\n\nfunc gen() (bits int) {\n\trsa.GenerateKey(rand.Reader, bits)\n\treturn\n}\n", callee: "rsa//GenerateKey", index: 1, want: value("a.go//bits")},
 		{name: "parameter of a called literal hides a file constant", body: "const bits = 2048\n\nfunc main() {\n\tgo func(bits int) { rsa.GenerateKey(rand.Reader, bits) }(1)\n}\n", callee: "rsa//GenerateKey", index: 1, want: value("a.go//bits")},
 		{name: "type switch name hides a file variable", body: "var key = 2048\n\nfunc f(x any) {\n\tswitch key := x.(type) {\n\tdefault:\n\t\trsa.GenerateKey(rand.Reader, key)\n\t}\n}\n", callee: "rsa//GenerateKey", index: 1, want: value("a.go//key")},
 		{name: "receive name hides a file variable", body: "var v = 2048\n\nfunc f(ch chan int) {\n\tselect {\n\tcase v := <-ch:\n\t\trsa.GenerateKey(rand.Reader, v)\n\t}\n}\n", callee: "rsa//GenerateKey", index: 1, want: value("a.go//v")},
 		{name: "constant spec with two names", body: "const X, Y = 1024, \"y\"\n\nfunc main() {\n\trsa.GenerateKey(rand.Reader, X)\n}\n", callee: "rsa//GenerateKey", index: 1, want: literal("1024")},
-		{name: "write that reads the name", body: "func main() {\n\tn := 1024\n\tn = n * 2\n\trsa.GenerateKey(rand.Reader, n)\n}\n", callee: "rsa//GenerateKey", index: 1, want: []ArgumentValue{literalValue("1024"), literalValue("2")}},
-		{name: "copy before a later write", body: "func main() {\n\tn := 1024\n\tn = n * 2\n\tm := n\n\tn = 7\n\trsa.GenerateKey(rand.Reader, m)\n}\n", callee: "rsa//GenerateKey", index: 1, want: []ArgumentValue{literalValue("1024"), literalValue("2")}},
+		{name: "write that reads the name", body: "func main() {\n\tn := 1024\n\tn = n * 2\n\trsa.GenerateKey(rand.Reader, n)\n}\n", callee: "rsa//GenerateKey", index: 1, want: value("a.go//main//n")},
+		{name: "copy before a later write", body: "func main() {\n\tn := 1024\n\tn = n * 2\n\tm := n\n\tn = 7\n\trsa.GenerateKey(rand.Reader, m)\n}\n", callee: "rsa//GenerateKey", index: 1, want: value("a.go//main//n")},
 		{name: "swap", body: "func main() {\n\ta := 1\n\tb := 2\n\ta, b = b, a\n\trsa.GenerateKey(rand.Reader, a)\n}\n", callee: "rsa//GenerateKey", index: 1, want: []ArgumentValue{literalValue("1"), literalValue("2")}},
-		{name: "name through an expression", body: "func main() {\n\tbits := 2048\n\tsize := bits * 2\n\trsa.GenerateKey(rand.Reader, size)\n}\n", callee: "rsa//GenerateKey", index: 1, want: []ArgumentValue{literalValue("2048"), literalValue("2")}},
-		{name: "name through an expression in a method", body: "type G struct{}\n\nfunc (g G) gen() {\n\tbits := 2048\n\tsize := bits + 0\n\trsa.GenerateKey(rand.Reader, size)\n}\n", callee: "rsa//GenerateKey", index: 1, want: []ArgumentValue{literalValue("2048"), literalValue("0")}},
-		{name: "name through an expression in a function literal", body: "func main() {\n\tgo func() {\n\t\tbits := 2048\n\t\trsa.GenerateKey(rand.Reader, bits*1)\n\t}()\n}\n", callee: "rsa//GenerateKey", index: 1, want: []ArgumentValue{literalValue("2048"), literalValue("1")}},
+		{name: "name through an expression", body: "func main() {\n\tbits := 2048\n\tsize := bits * 2\n\trsa.GenerateKey(rand.Reader, size)\n}\n", callee: "rsa//GenerateKey", index: 1, want: value("a.go//main//size")},
+		{name: "name through an expression in a method", body: "type G struct{}\n\nfunc (g G) gen() {\n\tbits := 2048\n\tsize := bits + 0\n\trsa.GenerateKey(rand.Reader, size)\n}\n", callee: "rsa//GenerateKey", index: 1, want: value("a.go//G//gen//size")},
+		{name: "name through an expression in a function literal", body: "func main() {\n\tgo func() {\n\t\tbits := 2048\n\t\trsa.GenerateKey(rand.Reader, bits*1)\n\t}()\n}\n", callee: "rsa//GenerateKey", index: 1, want: []ArgumentValue{}},
 		{name: "call and literal in one declaration", body: "func main() {\n\tc, b := elliptic.P256(), 2048\n\tecdsa.GenerateKey(c, b)\n}\n", callee: "ecdsa//GenerateKey", index: 0, want: value("crypto//elliptic//P256")},
 	}
 	for _, tc := range cases {
@@ -787,9 +787,15 @@ func TestObjectArgumentHasProperties(t *testing.T) {
 		},
 		{
 			name: "python dictionary", language: pythonLanguage(t), file: "a.py",
-			source: pyImports + "jwt.encode({\"alg\": \"HS256\", 1: 'one', k: 2, **extra})\n",
+			source: pyImports + "jwt.encode({\"alg\": \"HS256\", 1: 'one', k: 2})\n",
 			callee: "jwt//encode", index: 0,
 			want: []CallArgument{property("alg", literalValue(`"HS256"`)), property("1", literalValue("'one'"))},
+		},
+		{
+			name: "python dictionary with an unknown spread after its keys", language: pythonLanguage(t), file: "a.py",
+			source: pyImports + "jwt.encode({\"alg\": \"HS256\", **extra, \"typ\": \"JWT\"})\n",
+			callee: "jwt//encode", index: 0,
+			want: []CallArgument{property("typ", literalValue(`"JWT"`))},
 		},
 		{
 			name: "python keyword with a dictionary in a variable", language: pythonLanguage(t), file: "a.py",
@@ -1783,4 +1789,146 @@ func TestWildcardSignatureGivesACallWithItsTypeOnce(t *testing.T) {
 		sites = append(sites, evidence.Text)
 	}
 	assert.Equal(t, []string{"KeyPairGenerator", "g.initialize"}, sites, "the callee and the type of its receiver hold one call")
+}
+
+// TestNameThatTheFileHidesOrWritesGivesNoWrongValue holds the adversarial
+// inputs of the final review: each gave one confident wrong value.
+func TestNameThatTheFileHidesOrWritesGivesNoWrongValue(t *testing.T) {
+	const pyImports = "import hashlib, jwt\nfrom cryptography.hazmat.primitives.asymmetric import rsa\n"
+	const jsImports = "const crypto = require('crypto');\n"
+	const goImports = "\t\"crypto/ecdsa\"\n\t\"crypto/elliptic\"\n\t\"crypto/rand\"\n\t\"crypto/rsa\"\n"
+	literals := func(values ...string) []ArgumentValue {
+		out := make([]ArgumentValue, len(values))
+		for i, v := range values {
+			out[i] = literalValue(v)
+		}
+		return out
+	}
+	none := []ArgumentValue{}
+	cases := []struct {
+		name     string
+		language core.Language
+		file     string
+		source   string
+		callee   string
+		index    int
+		keyword  string
+		property string
+		want     []ArgumentValue
+	}{
+		{name: "python parameter hides a module name in a keyword", language: pythonLanguage(t), file: "a.py", source: pyImports + "bits = 4096\ndef f(bits):\n    rsa.generate_private_key(public_exponent=65537, key_size=bits)\n", callee: "generate_private_key", index: -1, keyword: "key_size", want: none},
+		{name: "python loop variable", language: pythonLanguage(t), file: "a.py", source: pyImports + "bits = 4096\ndef f(xs):\n    for bits in xs:\n        rsa.generate_private_key(65537, key_size=bits)\n", callee: "generate_private_key", index: -1, keyword: "key_size", want: none},
+		{name: "python with target", language: pythonLanguage(t), file: "a.py", source: pyImports + "bits = 4096\ndef f(p):\n    with open(p) as bits:\n        rsa.generate_private_key(65537, key_size=bits)\n", callee: "generate_private_key", index: -1, keyword: "key_size", want: none},
+		{name: "python walrus", language: pythonLanguage(t), file: "a.py", source: pyImports + "bits = 4096\ndef f():\n    if (bits := read()):\n        rsa.generate_private_key(65537, key_size=bits)\n", callee: "generate_private_key", index: -1, keyword: "key_size", want: none},
+		{name: "python lambda parameter", language: pythonLanguage(t), file: "a.py", source: pyImports + "bits = 4096\nf = lambda bits: rsa.generate_private_key(65537, key_size=bits)\n", callee: "generate_private_key", index: -1, keyword: "key_size", want: none},
+		{name: "python compound assignment", language: pythonLanguage(t), file: "a.py", source: pyImports + "def f():\n    n = 1024\n    n *= 2\n    rsa.generate_private_key(65537, key_size=n)\n", callee: "generate_private_key", index: -1, keyword: "key_size", want: none},
+		{name: "python write of unknown value", language: pythonLanguage(t), file: "a.py", source: pyImports + "def f():\n    m = 2048\n    m = pick()\n    rsa.generate_private_key(65537, key_size=m)\n", callee: "generate_private_key", index: -1, keyword: "key_size", want: none},
+		{name: "python parameter that the function writes", language: pythonLanguage(t), file: "a.py", source: pyImports + "bits = 4096\ndef f(bits):\n    bits = 2048\n    rsa.generate_private_key(65537, key_size=bits)\n", callee: "generate_private_key", index: -1, keyword: "key_size", want: literals("2048")},
+		{name: "python module name with no inner declaration", language: pythonLanguage(t), file: "a.py", source: pyImports + "bits = 4096\ndef f():\n    rsa.generate_private_key(65537, key_size=bits)\n", callee: "generate_private_key", index: -1, keyword: "key_size", want: literals("4096")},
+		{name: "js outer name with no inner declaration", language: javascriptLanguage(t), file: "a.js", source: jsImports + "const bits = 1024;\nfunction g(x) { crypto.f(bits); }\n", callee: "crypto//f", want: literals("1024")},
+		{name: "java field with no inner declaration", language: javaLanguage(t), file: "B.java", source: "class B {\nprivate int keySize = 1024;\nvoid u() { kpg.initialize(keySize); }\n}\n", callee: "initialize", want: literals("1024")},
+		{name: "python concatenation", language: pythonLanguage(t), file: "a.py", source: pyImports + "hashlib.new(name=\"sha\" + \"1\")\n", callee: "hashlib//new", index: -1, keyword: "name", want: none},
+		{name: "js parameter in a property", language: javascriptLanguage(t), file: "a.js", source: jsImports + "const bits = 1024;\nfunction g(bits) { crypto.generateKeyPairSync('rsa', { modulusLength: bits }); }\n", callee: "generateKeyPairSync", index: 1, property: "modulusLength", want: none},
+		{name: "js destructured parameter", language: javascriptLanguage(t), file: "a.js", source: jsImports + "const bits = 1024;\nfunction m({ bits }) { crypto.f(bits); }\n", callee: "crypto//f", want: none},
+		{name: "js parameter in a shorthand property", language: javascriptLanguage(t), file: "a.js", source: jsImports + "const modulusLength = 1024;\nfunction g(modulusLength) { crypto.generateKeyPairSync('rsa', { modulusLength }); }\n", callee: "generateKeyPairSync", index: 1, property: "modulusLength", want: none},
+		{name: "js two callbacks of one namespace write the name", language: javascriptLanguage(t), file: "a.js", source: jsImports + "it(function () { const algorithm = 'RS256'; crypto.a({ algorithm }); });\nit(function () { const algorithm = 'ES256'; crypto.x({ algorithm }); });\n", callee: "crypto//x", index: 0, property: "algorithm", want: literals("'RS256'", "'ES256'")},
+		{name: "js arrow parameter", language: javascriptLanguage(t), file: "a.js", source: jsImports + "const bits = 1024;\nconst h = (bits) => crypto.b(bits);\n", callee: "crypto//b", want: none},
+		{name: "js for of", language: javascriptLanguage(t), file: "a.js", source: jsImports + "const bits = 1024;\nfunction n(xs) { for (const bits of xs) crypto.h(bits); }\n", callee: "crypto//h", want: none},
+		{name: "js catch parameter", language: javascriptLanguage(t), file: "a.js", source: jsImports + "const bits = 1024;\nfunction c() { try { run(); } catch (bits) { crypto.i(bits); } }\n", callee: "crypto//i", want: none},
+		{name: "js compound assignment", language: javascriptLanguage(t), file: "a.js", source: jsImports + "function k() { let n = 1024; n *= 2; crypto.c(n); }\n", callee: "crypto//c", want: none},
+		{name: "js increment", language: javascriptLanguage(t), file: "a.js", source: jsImports + "function k() { for (let n = 1; n < 3; n++) crypto.g(n); }\n", callee: "crypto//g", want: none},
+		{name: "js write of unknown value", language: javascriptLanguage(t), file: "a.js", source: jsImports + "function k() { let m = 2048; m = pick(); crypto.d(m); }\n", callee: "crypto//d", want: none},
+		{name: "js local of a nested block", language: javascriptLanguage(t), file: "a.js", source: jsImports + "const bits = 1024;\nfunction l() { { let bits = 512; use(bits) } crypto.e(bits); }\n", callee: "crypto//e", want: literals("512", "1024")},
+		{name: "js object of a nested block", language: javascriptLanguage(t), file: "a.js", source: jsImports + "const opts = { modulusLength: 2048 };\nfunction j() { { let opts = { modulusLength: 512 }; use(opts) } crypto.generateKeyPairSync('rsa', opts); }\n", callee: "generateKeyPairSync", index: 1, property: "modulusLength", want: literals("2048", "512")},
+		{name: "js template string", language: javascriptLanguage(t), file: "a.js", source: jsImports + "crypto.createHash(`md${5}`);\n", callee: "createHash", want: none},
+		{name: "js concatenation", language: javascriptLanguage(t), file: "a.js", source: jsImports + "crypto.createCipheriv('aes-' + n);\n", callee: "createCipheriv", want: none},
+		{name: "java parameter hides a field", language: javaLanguage(t), file: "B.java", source: "class B {\nprivate int keySize = 1024;\nvoid setKeySize(int keySize) { kpg.initialize(keySize); }\n}\n", callee: "initialize", want: none},
+		{name: "java loop variable hides a field", language: javaLanguage(t), file: "A.java", source: "class A {\nstatic final String ALG = \"DES\";\nvoid r(java.util.List<String> algs) { for (String ALG : algs) Cipher.getInstance(ALG); }\n}\n", callee: "getInstance", want: none},
+		{name: "java lambda parameter hides a field", language: javaLanguage(t), file: "A.java", source: "class A {\nstatic final int BITS = 1024;\nvoid r() { x.forEach(BITS -> g.f(BITS)); }\n}\n", callee: "g//f", want: none},
+		{name: "java compound assignment", language: javaLanguage(t), file: "A.java", source: "class A { void r() { int n = 1024; n *= 2; g.f(n); } }\n", callee: "g//f", want: none},
+		{name: "java increment", language: javaLanguage(t), file: "A.java", source: "class A { void r() { for (int n = 512; n < 9; n++) { g.f(n); } } }\n", callee: "g//f", want: none},
+		{name: "java write of unknown value", language: javaLanguage(t), file: "A.java", source: "class A { void r() { int m = 2048; m = pick(); g.f(m); } }\n", callee: "g//f", want: none},
+		{name: "java concatenation", language: javaLanguage(t), file: "A.java", source: "class A { void r() { Cipher.getInstance(\"AES/\" + mode() + \"/NoPadding\"); } }\n", callee: "getInstance", want: none},
+		{name: "java local of a nested block and the field", language: javaLanguage(t), file: "A.java", source: "class A {\nint g = 1;\nvoid r(boolean x) { if (x) { int g = 2; } k.f(g); }\n}\n", callee: "k//f", want: literals("2", "1")},
+		{name: "go compound assignment", language: goLanguage(t), file: "a.go", source: goFile(goImports, "func f() {\n\tn := 1024\n\tn *= 2\n\trsa.GenerateKey(rand.Reader, n)\n}\n"), callee: "GenerateKey", index: 1, want: []ArgumentValue{{Namespace: "a.go//f//n"}}},
+		{name: "go for loop", language: goLanguage(t), file: "a.go", source: goFile(goImports, "func f() {\n\tfor n := 1024; n <= 4096; n *= 2 {\n\t\trsa.GenerateKey(rand.Reader, n)\n\t}\n}\n"), callee: "GenerateKey", index: 1, want: []ArgumentValue{{Namespace: "a.go//f//n"}}},
+		{name: "go increment", language: goLanguage(t), file: "a.go", source: goFile(goImports, "func f() {\n\tn := 2048\n\tn++\n\trsa.GenerateKey(rand.Reader, n)\n}\n"), callee: "GenerateKey", index: 1, want: []ArgumentValue{{Namespace: "a.go//f//n"}}},
+		{name: "go write of unknown value", language: goLanguage(t), file: "a.go", source: goFile(goImports, "func f() {\n\tn := 2048\n\tn = pick()\n\trsa.GenerateKey(rand.Reader, n)\n}\n"), callee: "GenerateKey", index: 1, want: []ArgumentValue{{Namespace: "a.go//f//n"}}},
+		{name: "go curve of unknown value", language: goLanguage(t), file: "a.go", source: goFile(goImports, "func f() {\n\tc := elliptic.P256()\n\tc = pickCurve()\n\tecdsa.GenerateKey(c, rand.Reader)\n}\n"), callee: "ecdsa//GenerateKey", index: 0, want: []ArgumentValue{{Namespace: "a.go//f//c"}}},
+		{name: "go write of two values from one call", language: goLanguage(t), file: "a.go", source: goFile(goImports, "func f() {\n\tn := 2048\n\tn, err = pick()\n\trsa.GenerateKey(rand.Reader, n)\n}\n"), callee: "GenerateKey", index: 1, want: []ArgumentValue{{Namespace: "a.go//f//n"}}},
+		{name: "go address of a name", language: goLanguage(t), file: "a.go", source: goFile(goImports, "func f() {\n\tn := 2048\n\tfill(&n)\n\trsa.GenerateKey(rand.Reader, n)\n}\n"), callee: "GenerateKey", index: 1, want: []ArgumentValue{{Namespace: "a.go//f//n"}}},
+		{name: "go local of a nested block", language: goLanguage(t), file: "a.go", source: goFile(goImports, "const bits = 1024\n\nfunc f(x bool) {\n\tif x {\n\t\tbits := 512\n\t\t_ = bits\n\t}\n\trsa.GenerateKey(rand.Reader, bits)\n}\n"), callee: "GenerateKey", index: 1, want: literals("512", "1024")},
+		{name: "go arithmetic", language: goLanguage(t), file: "a.go", source: goFile(goImports, "func f() {\n\trsa.GenerateKey(rand.Reader, 1<<11)\n}\n"), callee: "GenerateKey", index: 1, want: none},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cg := buildAndClose(t, tc.language, tc.file, tc.source)
+			argument, ok := FindArgument(argumentsOf(t, cg, tc.callee), tc.index, tc.keyword)
+			require.True(t, ok)
+			if tc.property != "" {
+				argument, ok = argument.Property(tc.property)
+				require.True(t, ok)
+			}
+			assert.Equal(t, tc.want, argument.Values)
+		})
+	}
+}
+
+func TestStaleObjectGivesNoProperty(t *testing.T) {
+	const jsImports = "const crypto = require('crypto');\n"
+	cases := []struct {
+		name     string
+		language core.Language
+		file     string
+		source   string
+		callee   string
+		index    int
+		want     []CallArgument
+	}{
+		{name: "js write to a member", language: javascriptLanguage(t), file: "a.js", source: jsImports + "function j() { const o = { modulusLength: 2048 }; o.modulusLength = 1024; crypto.generateKeyPairSync('rsa', o); }\n", callee: "generateKeyPairSync", index: 1},
+		{name: "js write to a nested member", language: javascriptLanguage(t), file: "a.js", source: jsImports + "function j() { const o = { modulusLength: 2048 }; o.x.modulusLength = 1; crypto.generateKeyPairSync('rsa', o); }\n", callee: "generateKeyPairSync", index: 1},
+		{name: "js write to a subscript", language: javascriptLanguage(t), file: "a.js", source: jsImports + "function j() { const o = { modulusLength: 2048 }; o['modulusLength'] = 512; crypto.generateKeyPairSync('rsa', o); }\n", callee: "generateKeyPairSync", index: 1},
+		{name: "js write of no object", language: javascriptLanguage(t), file: "a.js", source: jsImports + "function j() { let o = { modulusLength: 2048 }; o = load(); crypto.generateKeyPairSync('rsa', o); }\n", callee: "generateKeyPairSync", index: 1},
+		{name: "js unknown spread after a key", language: javascriptLanguage(t), file: "a.js", source: jsImports + "function j(override) { crypto.generateKeyPairSync('rsa', { modulusLength: 4096, ...override }); }\n", callee: "generateKeyPairSync", index: 1, want: []CallArgument{}},
+		{name: "python write to a subscript", language: pythonLanguage(t), file: "a.py", source: "import jwt\ndef f(p, k):\n    o = {\"algorithm\": \"HS256\"}\n    o[\"algorithm\"] = \"none\"\n    jwt.encode(p, k, o)\n", callee: "jwt//encode", index: 2},
+		{name: "python write of no object", language: pythonLanguage(t), file: "a.py", source: "import jwt\ndef f(p, k):\n    o = {\"algorithm\": \"HS256\"}\n    o = load()\n    jwt.encode(p, k, o)\n", callee: "jwt//encode", index: 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cg := buildAndClose(t, tc.language, tc.file, tc.source)
+			args := argumentsOf(t, cg, tc.callee)
+			require.Greater(t, len(args), tc.index)
+			assert.Equal(t, tc.want, args[tc.index].Properties)
+		})
+	}
+}
+
+func TestSignatureMatchingWarnsOnlyForALimitThatCutsEdges(t *testing.T) {
+	cases := []struct {
+		name  string
+		kinds []TruncationKind
+		want  bool
+	}{
+		{name: "no limit"},
+		{name: "values only", kinds: []TruncationKind{TruncationLocalValues}},
+		{name: "nodes", kinds: []TruncationKind{TruncationLocalValues, TruncationNodes}, want: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cg := &CallGraph{}
+			for _, kind := range tc.kinds {
+				cg.truncate(kind, "a.go", nil)
+			}
+			assert.Equal(t, tc.want, cg.cutsEdges())
+		})
+	}
+}
+
+func TestDfsResultItemJSONHasNoEmptyReceiverTypes(t *testing.T) {
+	encoded, err := json.Marshal(DfsResultItem{Namespace: "a"})
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), "ReceiverTypes")
+	encoded, err = json.Marshal(DfsResultItem{Namespace: "a", ReceiverTypes: []string{"java//security//KeyPairGenerator"}})
+	require.NoError(t, err)
+	assert.Contains(t, string(encoded), `"ReceiverTypes":["java//security//KeyPairGenerator"]`)
 }
