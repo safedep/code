@@ -281,6 +281,24 @@ func TestCallTargetsResolveTheLocalName(t *testing.T) {
 			targets:  []string{"a.py//a"},
 		},
 		{
+			name:     "python call of a name that a conditional expression sets",
+			language: pythonLanguage(t),
+			file:     "a.py",
+			source:   "import hashlib\nalg = hashlib.md5 if cond else hashlib.sha1\nalg()\n",
+			caller:   "a.py",
+			callee:   "a.py//alg",
+			targets:  []string{"hashlib//md5", "hashlib//sha1"},
+		},
+		{
+			name:     "python call in the condition of a conditional expression",
+			language: pythonLanguage(t),
+			file:     "a.py",
+			source:   "def check(v):\n    return v\nsize = 512 if check(v) else 4096\n",
+			caller:   "a.py",
+			callee:   "a.py//check",
+			targets:  []string{"a.py//check"},
+		},
+		{
 			name:     "python unbound callee has no target",
 			language: pythonLanguage(t),
 			file:     "a.py",
@@ -305,6 +323,13 @@ func TestCallTargetsResolveTheLocalName(t *testing.T) {
 			assert.Equal(t, tc.targets, found.Targets)
 		})
 	}
+}
+
+func TestConditionOfAPythonConditionalExpressionGivesNoCallee(t *testing.T) {
+	source := "from flask import request\ndata = request.args if request.method == \"GET\" else request.form\ndata.get(\"k\")\n"
+	cg := buildAndClose(t, pythonLanguage(t), "a.py", source)
+
+	assert.Equal(t, []string{"flask//request//args//get", "flask//request//form//get"}, calleesOf(cg, "a.py"))
 }
 
 func TestDumpSortsTheKeys(t *testing.T) {
