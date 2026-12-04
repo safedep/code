@@ -71,12 +71,13 @@ var javaProfile = languageProfile{
 	members: map[string]memberShape{
 		"method_invocation": {object: named("object"), name: named("name")},
 	},
-	transparent:     map[string]childPosition{"parenthesized_expression": firstChild},
-	argumentList:    "argument_list",
-	unary:           map[string]bool{"unary_expression": true},
-	binary:          map[string]bool{"binary_expression": true},
-	opaque:          map[string]bool{"array_access": true, "switch_expression": true},
-	qualifiedValues: javaQualifiedValues,
+	transparent:      map[string]childPosition{"parenthesized_expression": firstChild},
+	argumentList:     "argument_list",
+	unary:            map[string]bool{"unary_expression": true},
+	binary:           map[string]bool{"binary_expression": true},
+	opaque:           map[string]bool{"array_access": true, "switch_expression": true},
+	functionLiterals: map[string]bool{"lambda_expression": true},
+	qualifiedValues:  javaQualifiedValues,
 }
 
 // javaQualifiedValues gives the value of a qualified constant in an

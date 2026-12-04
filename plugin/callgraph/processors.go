@@ -658,7 +658,8 @@ func (cg *CallGraph) qualifiedValues(expression *sitter.Node, treeData []byte, c
 // literal gives the negative literal, as -1. Any other unary operator that
 // changes the value, as !x, ~x, ^x, -x or <-ch, a binary operator, as
 // 1024 * 2, 1 << 11 or "sha" + "1", a string with an interpolation, as
-// `md${n}`, and an opaque node of the profile, as sizes[1], give no value. It reports false for any other expression,
+// `md${n}`, an opaque node of the profile, as sizes[1], and a function, as
+// () => 7, give no value. It reports false for any other expression,
 // and for an operator that gives the value of an operand: a unary +, the &
 // and * of Go, and the ||, && and ?? of JavaScript.
 func (cg *CallGraph) computedValues(expression *sitter.Node, treeData []byte) ([]*assignmentNode, bool) {
@@ -682,7 +683,7 @@ func (cg *CallGraph) computedValues(expression *sitter.Node, treeData []byte) ([
 			return nil, false
 		}
 		return []*assignmentNode{}, true
-	case p.strings.literals[nodeType] && p.interpolated(expression), p.opaque[nodeType]:
+	case p.strings.literals[nodeType] && p.interpolated(expression), p.opaque[nodeType], p.functionLiterals[nodeType]:
 		return []*assignmentNode{}, true
 	}
 	return nil, false
