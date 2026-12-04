@@ -110,6 +110,7 @@ var goldenHashes = map[string]string{
 	"17": "76dafcdee7f32da7cfa59165c184dd180481efc557fb44d662bb9b20c8468baa",
 	"18": "e2037ed596405a0cdea28ad11648dfe0e70b53f8a5f0cb515abda373212bfea1",
 	"19": "1c1e558f9e6328daaf8b2c9a3ecbcd6b8d637ec5c8798caf2e5168bb5477c343",
+	"20": "94649c4e53ea5eb7c48811d0b1fb4476ffb34bda7a1bfa94b1cd15e57294196d",
 }
 
 func TestFileIndexGoldenHashFollowsVersion(t *testing.T) {
