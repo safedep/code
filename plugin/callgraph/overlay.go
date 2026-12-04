@@ -141,8 +141,8 @@ func (o *valueOverlay) scopeOf(key string) (scopeID, bool) {
 	if !ok {
 		return noScope, false
 	}
-	scope, err := strconv.Atoi(id)
-	if err != nil || scope < 0 || scope >= len(o.scopes) {
+	scope, err := strconv.ParseInt(id, 10, 32)
+	if err != nil || scope < 0 || scope >= int64(len(o.scopes)) {
 		return noScope, false
 	}
 	return scopeID(scope), true
