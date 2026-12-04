@@ -102,3 +102,93 @@ python files=4552  truncated=17 MiB=29.9 nodes=240936 refs=311724 args=370387 va
 js     files=2340  truncated=59 MiB=15.5 nodes=62947  refs=173490 args=203963 values=188092
 java   files=13011 truncated=14 MiB=87.6 nodes=698817 refs=772512 args=645269 values=632331
 ```
+
+## Result
+
+The call graph at `5083e44`, the branch head before the documentation. The
+API and its limits are in [docs/callgraph-arguments.md](../../docs/callgraph-arguments.md).
+
+```
+language pattern                             | sites | right        | noisy | wrong        |  miss
+ALL TOTAL                                    |   873 |   863  98.9% |     2 |     0   0.0% |     8
+go TOTAL                                     |   364 |   360  98.9% |     0 |     0   0.0% |     4
+go field/direct/call                         |     5 |     1  20.0% |     0 |     0   0.0% |     4
+go field/direct/literal                      |    34 |    34 100.0% |     0 |     0   0.0% |     0
+go field/direct/qualified                    |    41 |    41 100.0% |     0 |     0   0.0% |     0
+go field/local/call                          |     1 |     1 100.0% |     0 |     0   0.0% |     0
+go pos/direct/call                           |   120 |   120 100.0% |     0 |     0   0.0% |     0
+go pos/direct/literal                        |   109 |   109 100.0% |     0 |     0   0.0% |     0
+go pos/direct/qualified                      |    52 |    52 100.0% |     0 |     0   0.0% |     0
+go pos/local/call                            |     1 |     1 100.0% |     0 |     0   0.0% |     0
+go pos/local/literal                         |     1 |     1 100.0% |     0 |     0   0.0% |     0
+java TOTAL                                   |   197 |   195  99.0% |     0 |     0   0.0% |     2
+java pos/direct/call                         |     1 |     0   0.0% |     0 |     0   0.0% |     1
+java pos/direct/literal                      |   151 |   151 100.0% |     0 |     0   0.0% |     0
+java pos/direct/qualified                    |    14 |    14 100.0% |     0 |     0   0.0% |     0
+java pos/file/call                           |     1 |     0   0.0% |     0 |     0   0.0% |     1
+java pos/file/literal                        |    11 |    11 100.0% |     0 |     0   0.0% |     0
+java pos/local/literal                       |     2 |     2 100.0% |     0 |     0   0.0% |     0
+java recv/local/type                         |    17 |    17 100.0% |     0 |     0   0.0% |     0
+js TOTAL                                     |   187 |   185  98.9% |     2 |     0   0.0% |     0
+js pos/direct/literal                        |   108 |   108 100.0% |     0 |     0   0.0% |     0
+js pos/file/literal                          |     1 |     1 100.0% |     0 |     0   0.0% |     0
+js pos/local/literal                         |     1 |     1 100.0% |     0 |     0   0.0% |     0
+js prop(literal)/direct/literal              |    67 |    67 100.0% |     0 |     0   0.0% |     0
+js prop(literal)/local/literal               |     3 |     1  33.3% |     2 |     0   0.0% |     0
+js prop(var-local)/direct/literal            |     7 |     7 100.0% |     0 |     0   0.0% |     0
+python TOTAL                                 |   125 |   123  98.4% |     0 |     0   0.0% |     2
+python kw/direct/call                        |     2 |     2 100.0% |     0 |     0   0.0% |     0
+python kw/direct/literal                     |    64 |    64 100.0% |     0 |     0   0.0% |     0
+python kw/direct/qualified                   |     2 |     2 100.0% |     0 |     0   0.0% |     0
+python kw/file/literal                       |     2 |     2 100.0% |     0 |     0   0.0% |     0
+python kw/local/call                         |     1 |     0   0.0% |     0 |     0   0.0% |     1
+python pos/direct/call                       |    43 |    43 100.0% |     0 |     0   0.0% |     0
+python pos/direct/literal                    |     7 |     7 100.0% |     0 |     0   0.0% |     0
+python pos/direct/qualified                  |     3 |     3 100.0% |     0 |     0   0.0% |     0
+python pos/local/call                        |     1 |     0   0.0% |     0 |     0   0.0% |     1
+```
+
+| Language | Right at the baseline | Right now |
+| --- | --- | --- |
+| All | 422 of 873, 48.3% | 863 of 873, 98.9% |
+| Go | 29.9% | 98.9% |
+| Java | 76.1% | 99.0% |
+| JavaScript and TypeScript | 58.8% | 98.9% |
+| Python | 42.4% | 98.4% |
+
+No site is wrong. The ten sites that are not right:
+
+| Site | Outcome | Cause |
+| --- | --- | --- |
+| dex `serve.go` 194 and 589, `MinVersion` and `MaxVersion` | 4 missing | A conversion to a predeclared type, `uint16(x)`, gives no value |
+| jjwt `HmacAesAeadAlgorithm.java` 154 | 1 missing | The value is a call on a field, `SIGALG.getJcaName()` |
+| netty `SelfSignedCertificate.java` 489 | 1 missing | The value is a field that a call sets, `SystemPropertyUtil.getInt(...)` |
+| authlib `test_jwt.py` 176, django `crypto.py` 61 | 2 missing | The value is `getattr(hashlib, name)` |
+| node-jsonwebtoken `jwt.asymmetric_signing.tests.js` 194 and 204 | 2 noisy | The property is a name with two writes |
+
+### Performance at the result
+
+The machine of these runs is slower than the machine of the baseline runs
+above, so the table gives both commits on one machine, with no other load.
+The budget is the baseline plus 15%.
+
+| Commit | Go | Python | JS and TS | Java | Build | Go allocations |
+| --- | --- | --- | --- | --- | --- | --- |
+| `b6c3cf7` (baseline), run 1 | 11.3 s | 11.3 s | 10.9 s | 20.9 s | 54.4 s | 10,576 MiB |
+| `b6c3cf7` (baseline), run 2 | 10.8 s | 10.7 s | 10.1 s | 18.1 s | 49.7 s | 10,575 MiB |
+| `b6c3cf7` (baseline), run 3 | 10.4 s | 11.8 s | 11.2 s | 20.1 s | 53.5 s | 10,576 MiB |
+| `5083e44`, run 1 | 13.1 s | 10.7 s | 10.9 s | 21.4 s | 56.1 s | 10,439 MiB |
+| `5083e44`, run 2 | 13.9 s | 11.7 s | 10.7 s | 22.1 s | 58.4 s | 10,439 MiB |
+| `5083e44`, run 3 | 15.3 s | 11.1 s | 11.0 s | 22.6 s | 60.0 s | 10,444 MiB |
+
+The median build time goes from 53.5 s to 58.4 s (+9%, budget 61.5 s). The Go
+build pays for the literal edges and the overlay, and the Java build for the
+declared types of the receivers. Truncated files do not change: Go 3, Python
+17, JavaScript and TypeScript 59, Java 14.
+
+```
+go     files=4124  truncated=3  MiB=29.9 nodes=199932 refs=314247 args=456119 values=424844
+python files=4552  truncated=17 MiB=29.9 nodes=240925 refs=311711 args=369972 values=340842
+js     files=2340  truncated=59 MiB=15.5 nodes=62947  refs=173490 args=203908 values=168035
+java   files=13011 truncated=14 MiB=87.6 nodes=698817 refs=772512 args=635035 values=541655
+```
