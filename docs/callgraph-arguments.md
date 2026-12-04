@@ -76,14 +76,20 @@ length, ok := options.Property("modulusLength")
 values than the model keeps. It never means that the value is absent. These give no value:
 
 - an operator that computes a new value, as `!secure`, `~mask`, `^mask`, `-x`, `<-ch`, `1024 * 2`,
-  `1 << 11` or `"sha" + "1"`, and a string with an interpolation, as `` `md${n}` `` or `f"sha{n}"`;
+  `1 << 11` or `"sha" + "1"`, a string with an interpolation, as `` `md${n}` `` or `f"sha{n}"`, an
+  index or a subscript, as `sizes[1]`, and a switch expression of Java;
 - a name that a declaration of an inner scope hides, as a parameter, a loop variable, a `with` or
   `catch` target, a lambda parameter or a destructured name of the same name as an outer variable;
-- a name that a write of unknown value sets, as `n = pick()`, `n *= 2`, `n++` or, in Go, `fill(&n)`.
-  The order of the writes is not modelled, so the name gives no value for every use.
+- a name that a write of unknown value sets, as `n = pick()`, `n *= 2`, `n++`, `[m] = list`,
+  `k, j = load()`, `for (w of list)` or, in Go, `fill(&n)`. The order of the writes is not modelled,
+  so the name gives no value for every use. In JavaScript and Java, a write in another function to
+  a name of an outer namespace or to a field joins its values to the name, as `4096` and `512` for
+  `bits` after `let bits = 4096; function never() { bits = 512 }`, and a write of unknown value
+  there makes the name give no value.
 
 A consumer must treat empty values as "not known", and must treat two or more values as "one of
-these".
+these". A value can also be partial: a choice with a branch of unknown value, as
+`weak ? pick() : 'sha256'` or `process.env.ALG || 'sha256'`, gives the known branch alone.
 
 ### Properties
 
@@ -190,7 +196,11 @@ Every language:
 - Block scope is not modelled. A name of an inner block shares the key of its function. A
   declaration of a nested block with a value, as `bits := 512` in `if x { ... }`, keeps the values of
   the outer name that it hides, so a use after the block has both.
-- A name with two writes has two values. The order of the writes is not modelled.
+- A name with two writes has two values. The order of the writes is not modelled, so a use before a
+  later write gives the earlier value alone, as `n` in a loop that uses `n` and then sets
+  `n = 1024`, or in a deferred function or a closure that runs after the write.
+- A choice with a branch of unknown value gives the known branch alone, so such a value can be
+  partial.
 - An alias of an object, as `o4 = o3`, is not followed: a write to a member of `o4` leaves the object of
   `o3` as it is. A call that changes an object, as `Object.assign(o, ...)`, `o.update(...)` or
   `mutate(o)`, and `delete o.x` leave the properties stale.
@@ -212,6 +222,7 @@ JavaScript and TypeScript:
   `Object.assign`, `<any>{}` of TypeScript, and a use before the
   declaration.
 - A shorthand property reads the assignment graph of the file, not the values of local names.
+- A `var` that a function declares after its use does not hide the outer name for the use before it.
 
 Python:
 
@@ -220,6 +231,9 @@ Python:
   `global` or `nonlocal` statement, are not modelled.
 - A method reads an attribute of its class body as if it were a name of the method, as `bits` in
   `class C: bits = 512` for a method of `C`.
+- A comprehension variable does not hide a module name, as `bits` in
+  `[f(key_size=bits) for bits in sizes]`, and a `global` write in a function is not joined to the
+  module name.
 - A parameter or a loop variable at the top of a module, or of a lambda that shares the scope of its
   outer name, does not hide the outer name.
 
@@ -227,6 +241,7 @@ Java:
 
 - A field of a superclass and a field of another object, as `other.g`, give no receiver type.
 - A class of a wildcard import keeps its simple name.
+- A write to a static field through the class name, as `N.proto = "SSLv3"`, is not joined to the field.
 - A local of a block answers together with the outer name that it hides, so a call can have two
   receiver types. Two declarations of one name in one method or in its overloads share their types.
 - In a chain of three or more calls, the arguments of the calls between the first and the last are

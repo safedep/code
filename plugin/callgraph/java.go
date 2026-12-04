@@ -74,6 +74,7 @@ var javaProfile = languageProfile{
 	argumentList:    "argument_list",
 	unary:           map[string]bool{"unary_expression": true},
 	binary:          map[string]bool{"binary_expression": true},
+	opaque:          map[string]bool{"array_access": true, "switch_expression": true},
 	qualifiedValues: javaQualifiedValues,
 }
 

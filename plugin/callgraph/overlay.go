@@ -405,13 +405,25 @@ func (cg *CallGraph) declareParameters(function *sitter.Node, treeData []byte, c
 // graph that another scope writes is an outer name too: the declaration
 // records the binding that it hides, so the name gives no value of it.
 func (cg *CallGraph) declareLocal(name *sitter.Node, treeData []byte, currentNamespace string, scope scopeID) {
+	cg.declareName(name, treeData, currentNamespace, scope, true)
+}
+
+// declareWritten declares a name that a declaration with a value writes.
+// An import binds its names at the root of the assignment graph, as UP for
+// const { UP } = require("./util"), so such a declaration hides no root
+// binding: it is the binding.
+func (cg *CallGraph) declareWritten(name *sitter.Node, treeData []byte, currentNamespace string, scope scopeID) {
+	cg.declareName(name, treeData, currentNamespace, scope, false)
+}
+
+func (cg *CallGraph) declareName(name *sitter.Node, treeData []byte, currentNamespace string, scope scopeID, hidesRoot bool) {
 	if scope == noScope {
 		return
 	}
 	text := name.Content(treeData)
 	hidden := ""
 	if !cg.profile.localValues {
-		if binding, ok := searchSymbolInScopeChain(text, currentNamespace, cg); ok && !cg.locals.written[scopedBinding{binding.Namespace, scope}] {
+		if binding, ok := searchSymbolInScopeChain(text, currentNamespace, cg); ok && !cg.locals.written[scopedBinding{binding.Namespace, scope}] && (hidesRoot || binding.Namespace != text) {
 			hidden = binding.Namespace
 		}
 	}

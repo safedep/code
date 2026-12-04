@@ -302,7 +302,7 @@ func (cg *CallGraph) recordProperties(left, value *sitter.Node, result processor
 	if left.Type() != "identifier" {
 		if mode != assigns {
 			for _, name := range declaredNames(left) {
-				cg.declareLocal(name, treeData, currentNamespace, scope)
+				cg.declareWritten(name, treeData, currentNamespace, scope)
 			}
 		}
 		return
@@ -340,7 +340,7 @@ func (cg *CallGraph) recordProperties(left, value *sitter.Node, result processor
 			return
 		}
 		if mode != assigns {
-			cg.declareLocal(left, treeData, currentNamespace, scope)
+			cg.declareWritten(left, treeData, currentNamespace, scope)
 		}
 		return
 	}

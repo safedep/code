@@ -158,7 +158,7 @@ func (cg *CallGraph) receiverTypes(object *sitter.Node, currentNamespace string,
 	if end := strings.LastIndex(namespace, namespaceSeparator); entry.scoped && end >= 0 {
 		if outer, _, ok := nearest(t.entries, name, namespace[:end], accept); ok {
 			unknown = unknown || outer.unknown
-			types = union(types, outer.types)
+			types = unionTypes(types, outer.types)
 		}
 	}
 	if unknown || len(types) == 0 {
@@ -186,7 +186,7 @@ func nearest[V any](values map[string]V, name, namespace string, accept func(V) 
 	}
 }
 
-func union(a, b []string) []string {
+func unionTypes(a, b []string) []string {
 	out := a
 	for _, item := range b {
 		if !slices.Contains(out, item) {

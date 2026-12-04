@@ -198,6 +198,7 @@ func declarationProcessor(node *sitter.Node, treeData []byte, currentNamespace s
 	scope := metadata.scope
 	for _, name := range declaredNames(callGraph.profile.declarations[node.Type()].of(node)) {
 		callGraph.declareLocal(name, treeData, currentNamespace, scope)
+		callGraph.unknownLocalWrite(name, treeData, currentNamespace)
 	}
 	return emptyProcessor(node, treeData, currentNamespace, callGraph, metadata)
 }
@@ -364,6 +365,10 @@ func assignmentProcessor(node *sitter.Node, treeData []byte, currentNamespace st
 		return newProcessorResult()
 	}
 
+	// A write in a function to a name of an outer namespace, as a field in
+	// Java, stays in the namespace of the function in the assignment graph.
+	outer := callGraph.outerBinding(callGraph.writtenName(leftNode, treeData), treeData, currentNamespace)
+
 	// A tuple on the left, as in a, b = 1, 2, is one name. The values do not
 	// go to their names.
 	assigneeNodes := []*assignmentNode{}
@@ -380,7 +385,11 @@ func assignmentProcessor(node *sitter.Node, treeData []byte, currentNamespace st
 	}
 
 	result := processNode(rightNode, treeData, currentNamespace, callGraph, metadata)
-	if leftNode.Type() == "identifier" {
+	if outer != "" {
+		callGraph.joinWrite(outer, rightNode, result, treeData)
+	}
+	switch {
+	case leftNode.Type() == "identifier":
 		// A compound assignment, as n *= 2 in Java, computes the new value.
 		operator := node.ChildByFieldName("operator")
 		compound := operator != nil && operator.Type() != "="
@@ -389,6 +398,12 @@ func assignmentProcessor(node *sitter.Node, treeData []byte, currentNamespace st
 			if compound {
 				callGraph.nameWrites().unknown[assigneeNode.Namespace] = true
 			}
+		}
+	case callGraph.writtenName(leftNode, treeData) == nil:
+		// A destructuring or a tuple, as [m] = list or k, j = load(),
+		// writes values that the file cannot know.
+		for _, name := range declaredNames(leftNode) {
+			callGraph.unknownLocalWrite(name, treeData, currentNamespace)
 		}
 	}
 	mode := assigns
@@ -548,8 +563,8 @@ func (cg *CallGraph) argumentValues(expression *sitter.Node, result processorRes
 // value from its operands, which the file cannot know. A minus on a number
 // literal gives the negative literal, as -1. Any other unary operator that
 // changes the value, as !x, ~x, ^x, -x or <-ch, a binary operator, as
-// 1024 * 2, 1 << 11 or "sha" + "1", and a string with an interpolation,
-// as `md${n}`, give no value. It reports false for any other expression,
+// 1024 * 2, 1 << 11 or "sha" + "1", a string with an interpolation, as
+// `md${n}`, and an opaque node of the profile, as sizes[1], give no value. It reports false for any other expression,
 // and for an operator that gives the value of an operand: a unary +, the &
 // and * of Go, and the ||, && and ?? of JavaScript.
 func (cg *CallGraph) computedValues(expression *sitter.Node, treeData []byte) ([]*assignmentNode, bool) {
@@ -574,7 +589,7 @@ func (cg *CallGraph) computedValues(expression *sitter.Node, treeData []byte) ([
 			return nil, false
 		}
 		return []*assignmentNode{}, true
-	case p.strings.literals[nodeType] && p.interpolated(expression):
+	case p.strings.literals[nodeType] && p.interpolated(expression), p.opaque[nodeType]:
 		return []*assignmentNode{}, true
 	}
 	return nil, false

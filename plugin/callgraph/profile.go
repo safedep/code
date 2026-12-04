@@ -128,6 +128,11 @@ type languageProfile struct {
 	binary  map[string]bool
 	choices map[string]bool
 
+	// opaque are the node types whose value the file cannot know from
+	// their operands, as an index or a subscript, sizes[1], or a switch
+	// expression of Java. They give no value.
+	opaque map[string]bool
+
 	// qualifiedValues gives the values of a qualified name in an
 	// argument, as a constant of a class in Java. It can be nil.
 	qualifiedValues func(expression *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph) ([]string, bool)

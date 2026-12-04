@@ -64,6 +64,7 @@ var pythonProfile = languageProfile{
 	argumentList: "argument_list",
 	unary:        map[string]bool{"not_operator": true, "unary_operator": true},
 	binary:       map[string]bool{"binary_operator": true, "comparison_operator": true},
+	opaque:       map[string]bool{"subscript": true},
 	namedArguments: map[string]namedArgumentShape{
 		"keyword_argument": {name: named("name"), value: named("value"), separator: "="},
 	},

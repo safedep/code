@@ -78,6 +78,7 @@ func ecmascriptProfile(code, signatureFallback core.LanguageCode) languageProfil
 		unary:        map[string]bool{"unary_expression": true},
 		binary:       map[string]bool{"binary_expression": true},
 		choices:      map[string]bool{"||": true, "&&": true, "??": true},
+		opaque:       map[string]bool{"subscript_expression": true},
 		functionLiterals: map[string]bool{
 			"function_expression": true,
 			"function":            true,
