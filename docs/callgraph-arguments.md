@@ -31,6 +31,8 @@ type ArgumentValue struct {
   as `key_size` in `generate_private_key(public_exponent=65537, key_size=2048)`. Both languages write
   keyword arguments after the positional ones, so the index of a positional argument does not move.
 - A comment in an argument list takes no place. `f(/* salt */ a, b)` has two arguments.
+- Parentheses give the value of the expression in them, and a comment in them changes nothing.
+  `f((/* size */ bits))` gives the values of `bits`.
 - A spread, as `*args`, `**kwargs` or `...x`, takes one place. An argument after it can have another
   position at run time.
 
@@ -68,8 +70,10 @@ length, ok := options.Property("modulusLength")
 - a qualified Java constant, as `org//example//Names//TLS` for `Names.TLS`;
 - the values of a local name that the same function or the file sets, as `2048` for `bits` after
   `bits := 2048` in Go;
-- the values of either operand of `||`, `&&` and `??` in JavaScript, and of either branch of a
-  conditional expression;
+- the values of either operand of `||`, `&&` and `??` in JavaScript and of `or` and `and` in Python,
+  and of either branch of a conditional expression. Each operand gives the values that it gives as an
+  argument, so `flag ? bits : 2048` gives `2048` alone when `bits` gives no value. The condition gives
+  no value;
 - in Go, a name that the file does not bind, as `a.go//gen//bits` for a parameter `bits`.
 
 **Empty `Values` means unknown.** The argument has no value that the file can give, or it has more
