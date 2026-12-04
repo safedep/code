@@ -369,8 +369,13 @@ func (p *projection) typedTarget(ctx context.Context, call fileindex.Call, untyp
 	return fileindex.Join(scope, append(names, call.Method)...), true
 }
 
+// addTruncations records the limits of the call graph that leave the edges
+// partial.
 func (p *projection) addTruncations() {
 	for _, t := range p.cg.Truncations() {
+		if t.Kind.KeepsEdges() {
+			continue
+		}
 		p.truncate(fileindex.TruncationKind(t.Kind), t.Namespace, t.Line)
 	}
 }

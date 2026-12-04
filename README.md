@@ -10,6 +10,9 @@ See [docs/ADR.md](./docs/ADR.md) for architectural decisions.
 
 See [docs/detection.md](./docs/detection.md) for the APIs that security detections use.
 
+See [docs/callgraph-arguments.md](./docs/callgraph-arguments.md) for the arguments of a call: keyword
+names, object properties, Go composite literals, Java receiver types and their limits.
+
 See [docs/projectgraph.md](./docs/projectgraph.md) for the project graph: the call graph of a
 whole project across its files and into its dependencies, with the index, link, roots, reach and
 summary steps.

@@ -124,18 +124,18 @@ func run() error {
 						calledAtStr = fmt.Sprintf("at L%d:%d (%s)", evidence.Site.StartLine, evidence.Site.StartColumn, utils.TrimWithEllipsis(evidence.Text, 100, true, 3))
 					}
 
-					fmt.Printf("\t\tEvidence: %s %s %s \n", evidence.Callee.Namespace, calledByStr, calledAtStr)
+					callee := evidence.Callee.Namespace
+					if len(evidence.ReceiverTypes) > 0 {
+						callee = fmt.Sprintf("%s (receiver %s)", callee, strings.Join(evidence.ReceiverTypes, ", "))
+					}
+					fmt.Printf("\t\tEvidence (%s): %s %s %s \n", evidence.Kind, callee, calledByStr, calledAtStr)
 
-					argString := ""
-					for _, arg := range evidence.Arguments {
-						argNamespaces := make([]string, len(arg.Values))
-						for i, value := range arg.Values {
-							argNamespaces[i] = value.Namespace
-						}
-						argString += fmt.Sprintf("(%s), ", strings.Join(argNamespaces, ", "))
+					argStrings := make([]string, len(evidence.Arguments))
+					for i, arg := range evidence.Arguments {
+						argStrings[i] = formatArgument(arg)
 					}
 
-					fmt.Printf("\t\tArgs (%d): [%s]\n", len(evidence.Arguments), argString)
+					fmt.Printf("\t\tArgs (%d): [%s]\n", len(evidence.Arguments), strings.Join(argStrings, ", "))
 				}
 			}
 		}
@@ -157,4 +157,27 @@ func run() error {
 		log.Warnf("%v", failure)
 	}
 	return nil
+}
+
+// formatArgument writes an argument as its name, its values and its
+// properties, as key_size=(2048) or (rsa) {modulusLength=(2048)}. An
+// argument with no value prints (), which means that the value is not
+// known.
+func formatArgument(arg callgraph.CallArgument) string {
+	values := make([]string, len(arg.Values))
+	for i, value := range arg.Values {
+		values[i] = value.Namespace
+	}
+	text := fmt.Sprintf("(%s)", strings.Join(values, ", "))
+	if arg.Name != "" {
+		text = arg.Name + "=" + text
+	}
+	if arg.Properties != nil {
+		properties := make([]string, len(arg.Properties))
+		for i, property := range arg.Properties {
+			properties[i] = formatArgument(property)
+		}
+		text += " {" + strings.Join(properties, ", ") + "}"
+	}
+	return text
 }

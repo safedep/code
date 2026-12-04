@@ -108,6 +108,7 @@ var goldenHashes = map[string]string{
 	"15": "c4b949e72be5b2b4474e06f20ae18b0cc4e080b6c5fe20ccaf712c3714bf2a12",
 	"16": "235591d02eeb5e1bb771fbacf0ba6db228146a6a70c55670de6cb93392d75d81",
 	"17": "76dafcdee7f32da7cfa59165c184dd180481efc557fb44d662bb9b20c8468baa",
+	"18": "e2037ed596405a0cdea28ad11648dfe0e70b53f8a5f0cb515abda373212bfea1",
 }
 
 func TestFileIndexGoldenHashFollowsVersion(t *testing.T) {
@@ -437,4 +438,18 @@ func allLanguages(t *testing.T) []core.Language {
 		languages = append(languages, language)
 	}
 	return languages
+}
+
+func TestFileIndexSkipsTheLimitOfLocalValues(t *testing.T) {
+	var source strings.Builder
+	source.WriteString("package main\n\nfunc main() {\n")
+	for i := range 15000 {
+		_, err := fmt.Fprintf(&source, "\tx%d := %d\n", i, i)
+		require.NoError(t, err)
+	}
+	source.WriteString("}\n")
+
+	ix := indexSource(t, core.LanguageCodeGo, "big.go", source.String())
+
+	assert.Empty(t, ix.Truncated, "the values of local names change no edge")
 }

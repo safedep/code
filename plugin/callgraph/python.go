@@ -3,7 +3,6 @@ package callgraph
 import (
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/safedep/code/core"
 	"github.com/safedep/code/langcode"
@@ -19,19 +18,32 @@ var pythonProfile = languageProfile{
 	importBindsRoot:   true,
 	builtins:          langcode.Builtins(langcode.Python),
 	processors: map[string]nodeProcessor{
-		"assignment":          assignmentProcessor,
-		"attribute":           attributeProcessor,
-		"binary_operator":     binaryOperatorProcessor,
-		"call":                callProcessor,
-		"class_definition":    classDefinitionProcessor,
-		"function_definition": functionDefinitionProcessor,
-		"subscript":           skipResultsProcessor,
+		"assignment":           assignmentProcessor,
+		"augmented_assignment": compoundWriteProcessor,
+		"attribute":            attributeProcessor,
+		"binary_operator":      binaryOperatorProcessor,
+		"call":                 callProcessor,
+		"class_definition":     classDefinitionProcessor,
+		"dictionary":           objectLiteralProcessor,
+		"function_definition":  functionDefinitionProcessor,
+		"subscript":            skipResultsProcessor,
 	},
 	literals: map[string]bool{
 		"false": true, "float": true, "integer": true, "none": true, "string": true, "true": true,
 	},
-	collections: map[string]bool{"dictionary": true, "list": true, "set": true, "tuple": true},
-	ignored:     map[string]bool{"comment": true, "import_from_statement": true, "import_statement": true},
+	collections:        map[string]bool{"list": true, "set": true, "tuple": true},
+	overlayScopes:      true,
+	assignmentDeclares: true,
+	declarations: map[string]childRef{
+		"for_statement":    named("left"),
+		"for_in_clause":    named("left"),
+		"as_pattern":       named("alias"),
+		"named_expression": named("name"),
+	},
+	objects: map[string]objectShape{
+		"dictionary": {pair: "pair", key: named("key"), value: named("value"), numbers: map[string]bool{"integer": true}, spread: "dictionary_splat"},
+	},
+	ignored: map[string]bool{"comment": true, "import_from_statement": true, "import_statement": true},
 	reachable: map[string]bool{
 		"module":              true,
 		"class_definition":    true,
@@ -49,7 +61,13 @@ var pythonProfile = languageProfile{
 		quotes:         map[string]bool{"string_start": true, "string_end": true},
 		interpolations: map[string]bool{"interpolation": true},
 	},
-	argumentList:     "argument_list",
+	argumentList: "argument_list",
+	unary:        map[string]bool{"not_operator": true, "unary_operator": true},
+	binary:       map[string]bool{"binary_operator": true, "comparison_operator": true},
+	opaque:       map[string]bool{"subscript": true},
+	namedArguments: map[string]namedArgumentShape{
+		"keyword_argument": {name: named("name"), value: named("value"), separator: "="},
+	},
 	functionLiterals: map[string]bool{"lambda": true},
 	valueRoots: map[string]bool{
 		"call":       true,
@@ -238,11 +256,7 @@ func functionCallProcessor(functionCallNode *sitter.Node, argumentsNode *sitter.
 
 	for _, callee := range callees {
 		addEdge(callee, nil)
-		if callGraph.imported(callee) {
-			markClassAssignment(callGraph.assignmentGraph.addNode(callee, nil))
-		} else {
-			markClassAssignment(callGraph.assignmentGraph.Assignments[callee])
-		}
+		markClassAssignment(callGraph.assignmentGraph.Assignments[callee])
 	}
 	if len(callees) == 0 && reason != "" {
 		callGraph.addUnresolved(currentNamespace, functionCallNode, function, treeData, reason)
@@ -266,20 +280,6 @@ func pythonGetattrLiteral(call *sitter.Node, treeData []byte, callGraph *CallGra
 		return nil, "", false
 	}
 	return arguments.NamedChild(0), name, true
-}
-
-// imported reports whether every value of the namespace is an import of
-// the file or a name under one, as requests//get.
-func (cg *CallGraph) imported(namespace string) bool {
-	values := cg.assignmentGraph.resolve(namespace)
-	if len(values) == 0 {
-		return false
-	}
-	return !slices.ContainsFunc(values, func(value *assignmentNode) bool {
-		return !slices.ContainsFunc(cg.Imports, func(imp Import) bool {
-			return imp.Namespace != "" && (value.Namespace == imp.Namespace || strings.HasPrefix(value.Namespace, imp.Namespace+namespaceSeparator))
-		})
-	})
 }
 
 // pythonDynamicImports are the functions that import a module by a name

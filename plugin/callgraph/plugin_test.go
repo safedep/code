@@ -95,7 +95,7 @@ var testcases = []callgraphTestcase{
 				{"print", [][]string{{"\"Called deepest_method\""}}},
 			},
 			"testClass.py//TesterClass//aboutme": {
-				{"print", [][]string{{"f\"Name: {self.name}\""}}},
+				{"print", [][]string{{}}},
 			},
 			"testClass.py//ClassA":       {},
 			"testClass.py//ClassA//self": {},
@@ -196,7 +196,7 @@ var testcases = []callgraphTestcase{
 			"testFunctions.py//factorial": {
 				{
 					"testFunctions.py//factorial", [][]string{
-						{"testFunctions.py//factorial//x", "1"},
+						{},
 					},
 				},
 			},
@@ -368,11 +368,11 @@ var testcases = []callgraphTestcase{
 				{"Math//random", [][]string{}},
 				{"Math//random", [][]string{}},
 				{"java//awt//Canvas//setSize", [][]string{
-					{"32", "64"},
+					{},
 					{"55", "99"},
 				}},
 				{"java//awt//ScrollPane//setSize", [][]string{
-					{"32", "64"},
+					{},
 					{"55", "99"},
 				}},
 				{"java//awt//Canvas//prop//subprop//subsubprop//getSomething", [][]string{}},
@@ -500,7 +500,7 @@ var testcases = []callgraphTestcase{
 				{"testCallGraph.go//processFile", [][]string{{"\"test.txt\""}}},
 				{"os//Getenv", [][]string{{"\"HOME\""}}},
 				{"fmt//Sprintf", [][]string{{"\"formatted: %v\""}, {"123"}}},
-				{"fmt//Println", [][]string{{"testCallGraph.go//main//result"}}},
+				{"fmt//Println", [][]string{{"fmt//Sprintf"}}},
 			},
 			"testCallGraph.go//helper": {
 				{"fmt//Println", [][]string{{"\"helper called\""}}},
@@ -547,7 +547,7 @@ var testcases = []callgraphTestcase{
 			},
 			"testGoLibrary.go//ProcessData": {
 				{"strings//ToUpper", [][]string{{"testGoLibrary.go//ProcessData//data"}}},
-				{"fmt//Printf", [][]string{{"\"Processed: %s\\n\""}, {"testGoLibrary.go//ProcessData//result"}}},
+				{"fmt//Printf", [][]string{{"\"Processed: %s\\n\""}, {"strings//ToUpper"}}},
 			},
 			"testGoLibrary.go//ValidateInput": {
 				{"testGoLibrary.go//logError", [][]string{{"\"Empty input\""}}},

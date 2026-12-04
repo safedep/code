@@ -3,6 +3,7 @@ package callgraph
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/safedep/code/core"
@@ -21,23 +22,31 @@ var javaProfile = languageProfile{
 	builtins:        langcode.Builtins(langcode.Java),
 	processors: map[string]nodeProcessor{
 		"assignment_expression":           assignmentProcessor,
-		"class_declaration":               classDefinitionProcessor,
+		"catch_formal_parameter":          javaDeclarationProcessor,
+		"class_declaration":               javaClassProcessor,
 		"compact_constructor_declaration": javaConstructorProcessor,
 		"constructor_declaration":         javaConstructorProcessor,
 		"enum_constant":                   enumConstantProcessor,
-		"enum_declaration":                classDefinitionProcessor,
+		"enhanced_for_statement":          javaDeclarationProcessor,
+		"enum_declaration":                javaClassProcessor,
 		"explicit_constructor_invocation": explicitConstructorInvocationProcessor,
-		"interface_declaration":           classDefinitionProcessor,
+		"instanceof_expression":           javaDeclarationProcessor,
+		"interface_declaration":           javaClassProcessor,
+		"lambda_expression":               javaDeclarationProcessor,
 		"local_variable_declaration":      localVariableDeclarationProcessor,
 		"method_reference":                skippedProcessor,
 		"method_declaration":              javaMethodDeclarationProcessor,
 		"method_invocation":               methodInvocationProcessor,
 		"object_creation_expression":      objectCreationExpressionProcessor,
-		"record_declaration":              classDefinitionProcessor,
+		"record_declaration":              javaClassProcessor,
+		"record_pattern_component":        javaDeclarationProcessor,
+		"resource":                        javaDeclarationProcessor,
 		"scoped_type_identifier":          scopedIdentifierProcessor,
 		"ternary_expression":              ternaryExpressionProcessor,
 		"type_arguments":                  skippedProcessor,
 		"type_identifier":                 skippedProcessor,
+		"type_pattern":                    javaDeclarationProcessor,
+		"update_expression":               compoundWriteProcessor,
 		"variable_declarator":             variableDeclaratorProcessor,
 	},
 	literals: map[string]bool{
@@ -62,7 +71,56 @@ var javaProfile = languageProfile{
 	members: map[string]memberShape{
 		"method_invocation": {object: named("object"), name: named("name")},
 	},
-	argumentList: "argument_list",
+	argumentList:    "argument_list",
+	unary:           map[string]bool{"unary_expression": true},
+	binary:          map[string]bool{"binary_expression": true},
+	opaque:          map[string]bool{"array_access": true, "switch_expression": true},
+	qualifiedValues: javaQualifiedValues,
+}
+
+// javaQualifiedValues gives the value of a qualified constant in an
+// argument, as org//example//Names//TLS for Names.TLS when the file imports
+// org.example.Names: the namespace of the first name and the fields. A
+// first name that the scope chain does not bind keeps its name, as
+// Constants//TLS for a class of the package. A chain that starts at this
+// or at a call gives no such value.
+func javaQualifiedValues(expression *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph) ([]string, bool) {
+	var fields []string
+	node := expression
+	for depth := 0; node != nil && node.Type() == "field_access"; depth++ {
+		field := node.ChildByFieldName("field")
+		if depth > maxMemberExpressionDepth || field == nil {
+			return nil, false
+		}
+		fields = append(fields, field.Content(treeData))
+		node = node.ChildByFieldName("object")
+	}
+	if node == nil || node.Type() != "identifier" || len(fields) == 0 {
+		return nil, false
+	}
+	slices.Reverse(fields)
+	suffix := strings.Join(fields, namespaceSeparator)
+	root := node.Content(treeData)
+	// identifierProcessor gives a name that the scope chain does not bind
+	// a node of its own, with no value. Such a node binds nothing.
+	binding, ok := searchSymbolInScopeChain(root, currentNamespace, callGraph)
+	if !ok || binding.kind == "identifier" && len(binding.AssignedTo) == 0 {
+		return []string{root + namespaceSeparator + suffix}, true
+	}
+	// A name with many values gives none, and a literal value has no
+	// field. It records no truncation, as the value limits of an argument
+	// record none.
+	targets := callGraph.assignmentGraph.resolve(binding.Namespace)
+	if len(targets) > maxPolymorphicResolutions {
+		return []string{}, true
+	}
+	var names []string
+	for _, target := range targets {
+		if !callGraph.assignmentGraph.literals[target.kind] {
+			names = append(names, target.Namespace+namespaceSeparator+suffix)
+		}
+	}
+	return names, true
 }
 
 // scopedIdentifierProcessor gives the namespace of a qualified type name, as
@@ -138,10 +196,16 @@ func disectScopedIdentifierQualifierUtil(node *sitter.Node, treeData []byte, cur
 // javaMethodDeclarationProcessor processes a method with a body. An
 // abstract method or a method of an interface with no body runs no code,
 // so it is no definition. A call of it reaches the methods that override
-// it.
+// it. The types of its type parameters and of its parameters go to the
+// namespace of the method, which functionDefinitionProcessor makes.
 func javaMethodDeclarationProcessor(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
 	if node == nil || node.ChildByFieldName("body") == nil {
 		return newProcessorResult()
+	}
+	if name := node.ChildByFieldName("name"); name != nil {
+		namespace := currentNamespace + namespaceSeparator + name.Content(treeData)
+		callGraph.recordTypeParameters(namespace, node, treeData)
+		callGraph.recordParameterTypes(namespace, node, parameterDeclaration, treeData)
 	}
 	return functionDefinitionProcessor(node, treeData, currentNamespace, callGraph, metadata)
 }
@@ -152,7 +216,10 @@ func javaConstructorProcessor(node *sitter.Node, treeData []byte, currentNamespa
 	if node == nil {
 		return newProcessorResult()
 	}
-	return processFunctionBody(node, treeData, callGraph.defineConstructor(currentNamespace, node), callGraph, metadata)
+	namespace := callGraph.defineConstructor(currentNamespace, node)
+	callGraph.recordTypeParameters(namespace, node, treeData)
+	callGraph.recordParameterTypes(namespace, node, parameterDeclaration, treeData)
+	return processFunctionBody(node, treeData, namespace, callGraph, metadata)
 }
 
 // enumConstantProcessor processes a constant of an enum. A constant with a
@@ -238,12 +305,14 @@ func objectCreationExpressionProcessor(objectCreationNode *sitter.Node, treeData
 	return result
 }
 
-// localVariableDeclarationProcessor processes the declarator. The type, as
-// int in int a = 1, gives no value.
+// localVariableDeclarationProcessor records the declared type of each name
+// and processes the first declarator. The type, as int in int a = 1, gives
+// no value.
 func localVariableDeclarationProcessor(declarationNode *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
 	if declarationNode == nil {
 		return newProcessorResult()
 	}
+	callGraph.recordDeclaratorTypes(currentNamespace, declarationNode, localDeclaration, treeData)
 
 	declaratorNode := declarationNode.ChildByFieldName("declarator")
 	if declaratorNode != nil {
@@ -305,12 +374,16 @@ func methodInvocationProcessor(methodInvocationNode *sitter.Node, treeData []byt
 // resolveQualifiedInvocation adds the edges of a method call with an
 // object, as a.b.m() or a.m1().m2(). It processes the arguments of each
 // call of a chain, and resolves the first call of the chain on its object
-// creation or on the names of its object.
+// creation or on the names of its object, with the arguments of that call.
 func resolveQualifiedInvocation(invocation, object *sitter.Node, methodName string, args []CallArgument, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) {
 	recordChainedCalls(invocation, treeData, currentNamespace, callGraph)
 	chained := false
 	for object.Type() == "method_invocation" {
-		processMethodArgs(object, treeData, currentNamespace, callGraph, metadata)
+		// The edge goes to the first call of the chain, so it carries the
+		// arguments of that call. The arguments of a call between the first
+		// and the last are processed twice in a chain of three or more, as
+		// before; a fix would change the edges inside them.
+		args = processMethodArgs(object, treeData, currentNamespace, callGraph, metadata)
 		chained = true
 		next := object.ChildByFieldName("object")
 		if next == nil || next.Type() != "method_invocation" {
@@ -328,17 +401,22 @@ func resolveQualifiedInvocation(invocation, object *sitter.Node, methodName stri
 	}
 
 	qualifier := resolveQualifierObjectFieldaccess(object, treeData)
+	receiver := object
 	// The first call of a chain names its callee by its object and its
 	// name. Its arguments are no part of the name.
 	if object.Type() == "method_invocation" {
 		qualifier = invocationNamespace(object, treeData)
+		receiver = object.ChildByFieldName("object")
 	}
-	for _, receiver := range receiverNamespaces(qualifier, currentNamespace, callGraph) {
-		callee := receiver
+	receiverTypes := callGraph.receiverTypes(receiver, currentNamespace, treeData)
+	for _, namespace := range receiverNamespaces(qualifier, currentNamespace, callGraph) {
+		callee := namespace
 		if !chained {
-			callee = receiver + namespaceSeparator + methodName
+			callee = namespace + namespaceSeparator + methodName
 		}
-		callGraph.addEdge(currentNamespace, CallCall, invocation, callee, nil, args)
+		ref := callGraph.reference(callee, CallCall, invocation, args)
+		ref.ReceiverTypes = receiverTypes
+		callGraph.addCall(currentNamespace, nil, ref)
 	}
 }
 
@@ -392,8 +470,11 @@ func receiverNamespaces(qualifier, currentNamespace string, callGraph *CallGraph
 // processAnonymousClassBody processes the members of an anonymous class in
 // the scope that creates it. The body of each method runs there too.
 func processAnonymousClassBody(body *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) {
+	callGraph.recordFieldTypes(currentNamespace, body, anonymousFieldDeclaration, treeData)
 	for _, member := range ts.NamedChildren(body) {
 		if member.Type() == "method_declaration" {
+			callGraph.recordTypeParameters(currentNamespace, member, treeData)
+			callGraph.recordParameterTypes(currentNamespace, member, localDeclaration, treeData)
 			processFunctionBody(member, treeData, currentNamespace, callGraph, metadata)
 			continue
 		}

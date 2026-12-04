@@ -36,6 +36,10 @@ type assignmentGraph struct {
 
 	// literals are the node types of a literal value in the language.
 	literals map[string]bool
+
+	// limit is the node limit, and limitKind names its record.
+	limit     int
+	limitKind TruncationKind
 }
 
 func newAssignmentGraph(truncations *truncations, literals map[string]bool) *assignmentGraph {
@@ -43,10 +47,17 @@ func newAssignmentGraph(truncations *truncations, literals map[string]bool) *ass
 		Assignments: make(map[string]*assignmentNode),
 		truncations: truncations,
 		literals:    literals,
+		limit:       maxAssignmentGraphNodes,
+		limitKind:   TruncationAssignmentNodes,
 	}
 }
 
+// argumentOf makes the argument of the values. Past maxArgumentValues the
+// argument has no value.
 func (ag *assignmentGraph) argumentOf(nodes []*assignmentNode) CallArgument {
+	if len(nodes) > maxArgumentValues {
+		return CallArgument{Values: []ArgumentValue{}}
+	}
 	values := make([]ArgumentValue, len(nodes))
 	for i, node := range nodes {
 		values[i] = ArgumentValue{Namespace: node.Namespace, Literal: ag.literals[node.kind]}
@@ -55,7 +66,7 @@ func (ag *assignmentGraph) argumentOf(nodes []*assignmentNode) CallArgument {
 }
 
 // addNode adds a node for identifier, or returns the node that exists. Past
-// maxAssignmentGraphNodes it adds no node and returns nil.
+// the node limit it adds no node and returns nil.
 func (ag *assignmentGraph) addNode(identifier string, treeNode *sitter.Node) *assignmentNode {
 	if node, exists := ag.Assignments[identifier]; exists {
 		if !node.known() {
@@ -64,8 +75,8 @@ func (ag *assignmentGraph) addNode(identifier string, treeNode *sitter.Node) *as
 		return node
 	}
 
-	if len(ag.Assignments) >= maxAssignmentGraphNodes {
-		ag.truncations.add(TruncationAssignmentNodes, identifier, treeNode)
+	if len(ag.Assignments) >= ag.limit {
+		ag.truncations.add(ag.limitKind, identifier, treeNode)
 		return nil
 	}
 
@@ -73,6 +84,26 @@ func (ag *assignmentGraph) addNode(identifier string, treeNode *sitter.Node) *as
 	ag.Assignments[identifier] = node
 	delete(ag.resolveCache, identifier)
 	return node
+}
+
+// valueNode returns the node of a value that no name holds, as an imported
+// constant: the node that exists, or else a node outside the graph. A file
+// can name more such values than maxAssignmentGraphNodes, and they must not
+// take the room of the names.
+func (ag *assignmentGraph) valueNode(namespace string) *assignmentNode {
+	if node, exists := ag.Assignments[namespace]; exists {
+		return node
+	}
+	return newAssignmentGraphNode(namespace, nil)
+}
+
+// terminals returns the terminal values of node. A node outside the graph
+// is its own terminal value.
+func (ag *assignmentGraph) terminals(node *assignmentNode) []*assignmentNode {
+	if _, exists := ag.Assignments[node.Namespace]; !exists {
+		return []*assignmentNode{node}
+	}
+	return ag.resolve(node.Namespace)
 }
 
 // addAssignment adds the edge from identifier to target.

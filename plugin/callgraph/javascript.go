@@ -31,8 +31,22 @@ func ecmascriptProfile(code, signatureFallback core.LanguageCode) languageProfil
 		literals: map[string]bool{
 			"false": true, "null": true, "number": true, "string": true, "true": true, "undefined": true,
 		},
-		collections: map[string]bool{"array": true, "object": true},
-		ignored:     map[string]bool{"comment": true, "import": true, "import_statement": true},
+		collections:   map[string]bool{"array": true},
+		overlayScopes: true,
+		declarations: map[string]childRef{
+			"for_in_statement": named("left"),
+			"catch_clause":     named("parameter"),
+		},
+		objects: map[string]objectShape{
+			"object": {
+				pair: "pair", key: named("key"), value: named("value"),
+				keys:      map[string]bool{"property_identifier": true},
+				numbers:   map[string]bool{"number": true},
+				shorthand: "shorthand_property_identifier",
+				spread:    "spread_element",
+			},
+		},
+		ignored: map[string]bool{"comment": true, "import": true, "import_statement": true},
 		reachable: map[string]bool{
 			"program":                        true,
 			"class_declaration":              true,
@@ -61,6 +75,10 @@ func ecmascriptProfile(code, signatureFallback core.LanguageCode) languageProfil
 			interpolations: map[string]bool{"template_substitution": true},
 		},
 		argumentList: "arguments",
+		unary:        map[string]bool{"unary_expression": true},
+		binary:       map[string]bool{"binary_expression": true},
+		choices:      map[string]bool{"||": true, "&&": true, "??": true},
+		opaque:       map[string]bool{"subscript_expression": true},
 		functionLiterals: map[string]bool{
 			"function_expression": true,
 			"function":            true,
@@ -88,38 +106,44 @@ func ecmascriptProfile(code, signatureFallback core.LanguageCode) languageProfil
 // ecmascriptProcessors skip the type-level nodes of TypeScript, so a type
 // gives no call edge.
 var ecmascriptProcessors = map[string]nodeProcessor{
-	"arrow_function":             arrowFunctionProcessor,
-	"assignment_expression":      assignmentProcessor,
-	"call_expression":            jsCallExpressionProcessor,
-	"class":                      classExpressionProcessor,
-	"class_declaration":          classDefinitionProcessor,
-	"function_declaration":       functionDefinitionProcessor,
-	"lexical_declaration":        lexicalDeclarationProcessor,
-	"member_expression":          memberExpressionProcessor,
-	"method_definition":          jsMethodDefinitionProcessor,
-	"new_expression":             jsNewExpressionProcessor,
-	"ternary_expression":         ternaryExpressionProcessor,
-	"variable_declarator":        variableDeclaratorProcessor,
-	"abstract_class_declaration": classDefinitionProcessor,
-	"enum_declaration":           skipResultsProcessor,
-	"interface_declaration":      skipResultsProcessor,
-	"public_field_definition":    skipResultsProcessor,
-	"abstract_method_signature":  skippedProcessor,
-	"accessibility_modifier":     skippedProcessor,
-	"as_expression":              typeAssertionProcessor,
-	"class_heritage":             skippedProcessor,
-	"extends_clause":             skippedProcessor,
-	"extends_type_clause":        skippedProcessor,
-	"implements_clause":          skippedProcessor,
-	"interface_body":             skippedProcessor,
-	"override_modifier":          skippedProcessor,
-	"predefined_type":            skippedProcessor,
-	"readonly":                   skippedProcessor,
-	"satisfies_expression":       typeAssertionProcessor,
-	"type_alias_declaration":     skippedProcessor,
-	"type_annotation":            skippedProcessor,
-	"type_arguments":             skippedProcessor,
-	"type_identifier":            skippedProcessor,
+	"arrow_function":                  arrowFunctionProcessor,
+	"assignment_expression":           assignmentProcessor,
+	"augmented_assignment_expression": compoundWriteProcessor,
+	"update_expression":               compoundWriteProcessor,
+	"call_expression":                 jsCallExpressionProcessor,
+	"class":                           classExpressionProcessor,
+	"class_declaration":               classDefinitionProcessor,
+	"function_declaration":            functionDefinitionProcessor,
+	// A generator declaration has no edge of its own today. It still gets
+	// an overlay scope of its own.
+	"generator_function_declaration": functionLiteralProcessor,
+	"lexical_declaration":            lexicalDeclarationProcessor,
+	"member_expression":              memberExpressionProcessor,
+	"method_definition":              jsMethodDefinitionProcessor,
+	"new_expression":                 jsNewExpressionProcessor,
+	"object":                         objectLiteralProcessor,
+	"ternary_expression":             ternaryExpressionProcessor,
+	"variable_declarator":            variableDeclaratorProcessor,
+	"abstract_class_declaration":     classDefinitionProcessor,
+	"enum_declaration":               skipResultsProcessor,
+	"interface_declaration":          skipResultsProcessor,
+	"public_field_definition":        skipResultsProcessor,
+	"abstract_method_signature":      skippedProcessor,
+	"accessibility_modifier":         skippedProcessor,
+	"as_expression":                  typeAssertionProcessor,
+	"class_heritage":                 skippedProcessor,
+	"extends_clause":                 skippedProcessor,
+	"extends_type_clause":            skippedProcessor,
+	"implements_clause":              skippedProcessor,
+	"interface_body":                 skippedProcessor,
+	"override_modifier":              skippedProcessor,
+	"predefined_type":                skippedProcessor,
+	"readonly":                       skippedProcessor,
+	"satisfies_expression":           typeAssertionProcessor,
+	"type_alias_declaration":         skippedProcessor,
+	"type_annotation":                skippedProcessor,
+	"type_arguments":                 skippedProcessor,
+	"type_identifier":                skippedProcessor,
 }
 
 // lexicalDeclarationProcessor processes each declarator of const, let or
@@ -209,12 +233,9 @@ func jsCallExpressionProcessor(callNode *sitter.Node, treeData []byte, currentNa
 		ref := callGraph.reference(callee, kind, functionNode, callArguments)
 		ref.Unbound = unbound
 		callGraph.addCall(currentNamespace, nil, ref)
-		// The file cannot tell a factory of a dependency from a function of
-		// it. The value of the call is the callee, as for new X(), so
-		// app.get() in const app = express() keeps the import, as Python
-		// does for a call of an import.
-		if kind == CallCall && callGraph.imported(callee) {
-			result.addAssignments(callGraph.assignmentGraph.addNode(callee, nil))
+		// app.get() in const app = express() keeps the import.
+		if kind == CallCall {
+			result.addAssignments(callGraph.importedValue(callee))
 		}
 	}
 

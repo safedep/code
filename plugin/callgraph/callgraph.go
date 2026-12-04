@@ -22,11 +22,55 @@ const (
 )
 
 // CallArgument is one argument of a call. In foo(a, b, c), the call has
-// three arguments.
+// three arguments. An argument keeps the place that the source gives it, so
+// a keyword argument comes after the positional arguments. A comment takes
+// no place.
 type CallArgument struct {
+	// Name is the keyword of a keyword argument, as key_size in
+	// f(key_size=2048), or the key of a property. It is empty for a
+	// positional argument.
+	Name string `json:",omitempty"`
+
 	// Values are the terminal values that the argument resolves to. An
 	// argument can resolve to more than one value, as a after a = 1 and a = 2.
+	// Empty Values mean that the value is not known.
 	Values []ArgumentValue
+
+	// Properties are the members of an object literal or a dictionary that
+	// the argument is, or that the name in the argument holds, as
+	// modulusLength in f('rsa', { modulusLength: 2048 }). It is nil for any
+	// other argument. Each property is a CallArgument with a Name. An empty
+	// object gives an empty slice. JSON leaves an empty slice out, so it
+	// decodes as nil.
+	Properties []CallArgument `json:",omitempty"`
+}
+
+// Property returns the property with the name. Of two properties with one
+// name, the last one wins, as in JavaScript and Python.
+func (a CallArgument) Property(name string) (CallArgument, bool) {
+	for i := len(a.Properties) - 1; i >= 0; i-- {
+		if a.Properties[i].Name == name {
+			return a.Properties[i], true
+		}
+	}
+	return CallArgument{}, false
+}
+
+// FindArgument returns the argument that a call binds to a parameter: the
+// argument with the name, or else the positional argument at index. A
+// negative index reads by name only. An empty name reads by index only.
+func FindArgument(arguments []CallArgument, index int, name string) (CallArgument, bool) {
+	if name != "" {
+		for _, argument := range arguments {
+			if argument.Name == name {
+				return argument, true
+			}
+		}
+	}
+	if index < 0 || index >= len(arguments) || arguments[index].Name != "" {
+		return CallArgument{}, false
+	}
+	return arguments[index], true
 }
 
 // ArgumentValue is one value of an argument.
@@ -54,6 +98,17 @@ const (
 	// CallWildcardImport is the edge from the root to module//* for a
 	// wildcard import, as from os import *.
 	CallWildcardImport CallKind = "wildcard-import"
+
+	// CallLiteral is a Go composite literal of an imported type, as
+	// tls.Config{MinVersion: tls.VersionTLS12}. The callee is the type, the
+	// site is the type, and each field is an argument: a keyed field has
+	// its Name. It calls no code. An element of a slice, an array or a map
+	// literal whose type the source elides, as {MinVersion: 1} in
+	// []*tls.Config{{MinVersion: 1}}, has the literal value as its site.
+	// The file cannot tell a struct type from an imported map or slice
+	// type, so a Name can be a key expression, as key in
+	// http.Header{key: v}.
+	CallLiteral CallKind = "literal"
 
 	// CallSynthetic is an edge that no call in the source makes: from the
 	// instance to a method, from a class to its constructor method, and
@@ -94,6 +149,12 @@ type CallReference struct {
 	// function that the file declares after the call. CalleeNamespace is
 	// then a fallback key.
 	Unbound bool
+
+	// ReceiverTypes are the declared types of the object of a Java call,
+	// as java//security//KeyPairGenerator for g.initialize(2048) after
+	// KeyPairGenerator g. A type that the file does not import keeps its
+	// name. The callee does not change: it stays g//initialize.
+	ReceiverTypes []string `json:",omitempty"`
 }
 
 // CallGraphNode represents a single node in the call graph. Kind is the
@@ -117,9 +178,19 @@ type CallGraph struct {
 	// Imports are the imports of the file, in source order.
 	Imports []Import
 
-	profile           *languageProfile
-	assignmentGraph   assignmentGraph
-	classConstructors map[string]bool
+	profile         *languageProfile
+	assignmentGraph assignmentGraph
+	// locals is the overlay of the values of local names. It is nil until
+	// a processor binds a local name, and build drops it at the end.
+	locals *valueOverlay
+	// types holds the declared types of the Java names of the file, and
+	// writes what the writes of the file tell about its names. Each is nil
+	// until a processor records something, and build drops it at the end.
+	types  *declaredTypes
+	writes *nameWrites
+	// attachedProperties counts the properties that the arguments hold.
+	attachedProperties int
+	classConstructors  map[string]bool
 	// results holds the values of the calls of a shaped language that are
 	// no instance of a type, so a call on one has an unknown receiver.
 	results map[string]bool
@@ -194,17 +265,20 @@ func (cg *CallGraph) Dump(w io.Writer) error {
 	return err
 }
 
-// DfsResultItem is one node that DFS reached. Site and Text give the call
-// that reached it, and are empty for a node that DFS starts from.
+// DfsResultItem is one node that DFS reached. Site, Text, Kind and
+// ReceiverTypes give the call that reached it, and are empty for a node
+// that DFS starts from.
 type DfsResultItem struct {
-	Namespace string
-	Node      *CallGraphNode
-	Caller    *CallGraphNode
-	Site      ast.NodePosition
-	Text      string
-	Arguments []CallArgument
-	Depth     int
-	Terminal  bool
+	Namespace     string
+	Node          *CallGraphNode
+	Caller        *CallGraphNode
+	Site          ast.NodePosition
+	Text          string
+	Kind          CallKind
+	Arguments     []CallArgument
+	ReceiverTypes []string `json:",omitempty"`
+	Depth         int
+	Terminal      bool
 }
 
 // DFS walks the graph from the root and then from each reachable
@@ -266,14 +340,16 @@ func (cg *CallGraph) dfsUtil(namespace string, caller *CallGraphNode, call CallR
 			terminalCallgraphNode, terminalCallgraphNodeExists := cg.Nodes[terminalAssignmentNode.Namespace]
 			if terminalCallgraphNodeExists {
 				*result = append(*result, DfsResultItem{
-					Namespace: terminalAssignmentNode.Namespace,
-					Node:      terminalCallgraphNode,
-					Caller:    caller,
-					Site:      call.Site,
-					Text:      call.Text,
-					Arguments: call.Arguments,
-					Depth:     depth,
-					Terminal:  true,
+					Namespace:     terminalAssignmentNode.Namespace,
+					Node:          terminalCallgraphNode,
+					Caller:        caller,
+					Site:          call.Site,
+					Text:          call.Text,
+					Kind:          call.Kind,
+					Arguments:     call.Arguments,
+					ReceiverTypes: call.ReceiverTypes,
+					Depth:         depth,
+					Terminal:      true,
 				})
 				*resultCount++
 			}
@@ -283,14 +359,16 @@ func (cg *CallGraph) dfsUtil(namespace string, caller *CallGraphNode, call CallR
 
 	visited[namespace] = true
 	*result = append(*result, DfsResultItem{
-		Namespace: namespace,
-		Node:      callgraphNode,
-		Caller:    caller,
-		Site:      call.Site,
-		Text:      call.Text,
-		Arguments: call.Arguments,
-		Depth:     depth,
-		Terminal:  !callgraphNodeExists || len(callgraphNode.CallsTo) == 0,
+		Namespace:     namespace,
+		Node:          callgraphNode,
+		Caller:        caller,
+		Site:          call.Site,
+		Text:          call.Text,
+		Kind:          call.Kind,
+		Arguments:     call.Arguments,
+		ReceiverTypes: call.ReceiverTypes,
+		Depth:         depth,
+		Terminal:      !callgraphNodeExists || len(callgraphNode.CallsTo) == 0,
 	})
 	*resultCount++
 

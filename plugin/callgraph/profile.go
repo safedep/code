@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/safedep/code/core"
+	sitter "github.com/smacker/go-tree-sitter"
 )
 
 // languageProfile is what the call graph knows of one language. Each
@@ -66,6 +67,10 @@ type languageProfile struct {
 	// argumentList is the node type of the arguments of a call.
 	argumentList string
 
+	// namedArguments are the node types of an argument that a call can
+	// pass by name, as key_size=2048 in Python.
+	namedArguments map[string]namedArgumentShape
+
 	// functionLiterals are the node types of a function with no name, as a
 	// lambda. A call of one runs its body in the caller.
 	functionLiterals map[string]bool
@@ -100,6 +105,61 @@ type languageProfile struct {
 	// callables map a function that calls a callable to the position of the
 	// argument that names it, as call_user_func of PHP.
 	callables map[string]int
+
+	// objects are the node types of an object literal or a dictionary,
+	// whose members are properties of an argument.
+	objects map[string]objectShape
+
+	// overlayScopes marks a language that keeps its local names in the
+	// overlay, for local values or for objects. localValues marks a
+	// language whose overlay gives the values of local names, and whose
+	// local names can hide an import. assignmentDeclares marks a language
+	// where an assignment declares its name in the current scope, as
+	// Python.
+	overlayScopes      bool
+	localValues        bool
+	assignmentDeclares bool
+
+	// unary and binary are the node types of the operators, as -1, !x or
+	// a * b, and choices the binary operators that give the value of an
+	// operand, as || in JavaScript. A value that one computes gives the
+	// value of computedValues.
+	unary   map[string]bool
+	binary  map[string]bool
+	choices map[string]bool
+
+	// opaque are the node types whose value the file cannot know from
+	// their operands, as an index or a subscript, sizes[1], or a switch
+	// expression of Java. They give no value.
+	opaque map[string]bool
+
+	// qualifiedValues gives the values of a qualified name in an
+	// argument, as a constant of a class in Java. It can be nil.
+	qualifiedValues func(expression *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph) ([]string, bool)
+
+	// declarations are the node types that declare names before their
+	// children run, as a for loop or a catch clause, and the child that
+	// holds the names.
+	declarations map[string]childRef
+
+	// bindFileValues binds the names that the top level of a file sets,
+	// before the walk, so that a use before the declaration reads them. It
+	// can be nil.
+	bindFileValues func(root *sitter.Node, treeData []byte, callGraph *CallGraph)
+}
+
+// objectShape names the parts of an object literal. pair is the node type
+// of a key and its value, keys are the node types of a key whose text is
+// its name, and numbers of a number key. A string key is a name too. shorthand is the node
+// type of a name that is its own key, as { modulusLength }, and spread of
+// a name whose properties the object copies, as ...opts or **opts.
+type objectShape struct {
+	pair       string
+	key, value childRef
+	keys       map[string]bool
+	numbers    map[string]bool
+	shorthand  string
+	spread     string
 }
 
 // childPosition picks the named child that gives the value of a node.
@@ -117,6 +177,44 @@ type memberShape struct {
 	object childRef
 	name   childRef
 	index  bool
+}
+
+// namedArgumentShape names the parts of a named argument. separator is the
+// token between the name and the value. A node with no separator is a
+// positional argument, as a Kotlin value_argument with no name. An empty
+// value means the last named child.
+type namedArgumentShape struct {
+	name      childRef
+	value     childRef
+	separator string
+}
+
+// argument returns the name and the value node of an argument. A
+// positional argument has no name and is its own value node.
+func (p *languageProfile) argument(node *sitter.Node, treeData []byte) (string, *sitter.Node) {
+	shape, ok := p.namedArguments[node.Type()]
+	if !ok || !hasToken(node, shape.separator) {
+		return "", node
+	}
+	name := shape.name.of(node)
+	value := shape.value.of(node)
+	if shape.value.empty() && node.NamedChildCount() > 0 {
+		value = node.NamedChild(int(node.NamedChildCount()) - 1)
+	}
+	if name == nil || value == nil {
+		return "", node
+	}
+	return name.Content(treeData), value
+}
+
+// hasToken reports whether a child of node with no name is the token.
+func hasToken(node *sitter.Node, token string) bool {
+	for i := range int(node.ChildCount()) {
+		if child := node.Child(i); !child.IsNamed() && child.Type() == token {
+			return true
+		}
+	}
+	return false
 }
 
 // stringShape names the node types of a string literal and of its parts.

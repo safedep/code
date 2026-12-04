@@ -111,3 +111,29 @@ func (p *languageProfile) boundRoot(imp *ast.ImportNode, moduleNamespace string)
 	root, _, dotted := strings.Cut(moduleNamespace, namespaceSeparator)
 	return root, dotted
 }
+
+// imported reports whether every value of the namespace is an import of
+// the file or a name under one, as requests//get.
+func (cg *CallGraph) imported(namespace string) bool {
+	values := cg.assignmentGraph.resolve(namespace)
+	if len(values) == 0 {
+		return false
+	}
+	return !slices.ContainsFunc(values, func(value *assignmentNode) bool {
+		return !slices.ContainsFunc(cg.Imports, func(imp Import) bool {
+			return imp.Namespace != "" && (value.Namespace == imp.Namespace || strings.HasPrefix(value.Namespace, imp.Namespace+namespaceSeparator))
+		})
+	})
+}
+
+// importedValue returns the node of callee when callee is an import or a
+// name under one, and nil otherwise. The file cannot tell a factory of a
+// dependency from a function of it, so the value of a call of an import is
+// the callee, as for new X(). An imported callee is always a node of the
+// graph, because imported resolves it.
+func (cg *CallGraph) importedValue(callee string) *assignmentNode {
+	if !cg.imported(callee) {
+		return nil
+	}
+	return cg.assignmentGraph.Assignments[callee]
+}

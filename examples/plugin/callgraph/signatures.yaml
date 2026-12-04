@@ -1676,3 +1676,16 @@ signatures:
         conditions:
           - type: call
             value: "com.anthropic.models.messages.batches.*"
+
+  - id: test.signature.rsa.key.size
+    description: "RSA key size, matched through the declared type of the receiver"
+    vendor: "Test Vendor"
+    product: "Test Product"
+    service: "Test Service"
+    tags: [cryptography, rsa]
+    languages:
+      java:
+        match: any
+        conditions:
+          - type: call
+            value: "java.security.KeyPairGenerator.initialize"
