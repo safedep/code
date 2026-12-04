@@ -1,6 +1,6 @@
 {
   "version": "3",
-  "index_version": "18",
+  "index_version": "19",
   "link_version": "20",
   "unit": "pypi:google-cloud-storage@2.1.0",
   "symbols": [

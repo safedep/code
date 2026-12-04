@@ -1,6 +1,6 @@
 {
   "version": "3",
-  "index_version": "18",
+  "index_version": "19",
   "link_version": "20",
   "unit": "cargo:dep_c@1.0.0",
   "symbols": [

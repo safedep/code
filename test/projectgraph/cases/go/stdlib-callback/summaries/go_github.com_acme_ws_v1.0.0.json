@@ -1,6 +1,6 @@
 {
   "version": "3",
-  "index_version": "18",
+  "index_version": "19",
   "link_version": "20",
   "unit": "go:github.com/acme/ws@v1.0.0",
   "symbols": [
