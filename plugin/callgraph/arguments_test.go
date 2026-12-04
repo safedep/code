@@ -479,6 +479,9 @@ func TestGoLocalNameGivesItsValue(t *testing.T) {
 		{name: "method", body: "type G struct{}\n\nfunc (g G) gen() {\n\tbits := 2048\n\trsa.GenerateKey(rand.Reader, bits)\n}\n", callee: "rsa//GenerateKey", index: 1, want: literal("2048")},
 		{name: "name of another function", body: "func a() {\n\tbits := 1024\n\t_ = bits\n}\n\nfunc b(bits int) {\n\trsa.GenerateKey(rand.Reader, bits)\n}\n", callee: "rsa//GenerateKey", index: 1, want: value("a.go//b//bits")},
 		{name: "parameter hides a file constant", body: "const bits = 2048\n\nfunc param(bits int) {\n\trsa.GenerateKey(rand.Reader, bits)\n}\n", callee: "rsa//GenerateKey", index: 1, want: value("a.go//bits")},
+		{name: "negation of a local", body: "func main() {\n\tok := true\n\tbad := !ok\n\trsa.GenerateKey(rand.Reader, bad)\n}\n", callee: "rsa//GenerateKey", index: 1, want: value("a.go//main//bad")},
+		{name: "receive from a channel", body: "func main(ch chan int) {\n\tbits := <-ch\n\trsa.GenerateKey(rand.Reader, bits)\n}\n", callee: "rsa//GenerateKey", index: 1, want: value("a.go//main//bits")},
+		{name: "address of a local", body: "func main() {\n\tbits := 2048\n\trsa.GenerateKey(rand.Reader, &bits)\n}\n", callee: "rsa//GenerateKey", index: 1, want: literal("2048")},
 		{name: "write to a parameter stays in its function", body: "const bits = 2048\n\nfunc param(bits int) {\n\tbits = 5\n}\n\nfunc main() {\n\trsa.GenerateKey(rand.Reader, bits)\n}\n", callee: "rsa//GenerateKey", index: 1, want: literal("2048")},
 		{name: "named result hides a file constant", body: "const bits = 2048\n\nfunc gen() (bits int) {\n\trsa.GenerateKey(rand.Reader, bits)\n\treturn\n}\n", callee: "rsa//GenerateKey", index: 1, want: value("a.go//bits")},
 		{name: "parameter of a called literal hides a file constant", body: "const bits = 2048\n\nfunc main() {\n\tgo func(bits int) { rsa.GenerateKey(rand.Reader, bits) }(1)\n}\n", callee: "rsa//GenerateKey", index: 1, want: value("a.go//bits")},
@@ -1072,12 +1075,20 @@ func referencesOf(cg *CallGraph, kind CallKind) []CallReference {
 }
 
 func TestGoStructLiteralOfAnImportedTypeIsALiteralEdge(t *testing.T) {
-	const imports = "\t\"crypto/tls\"\n\t\"crypto/x509\"\n\t\"crypto/x509/pkix\"\n\n\t\"example.com/gen\"\n"
+	const imports = "\t. \"crypto/rsa\"\n\t\"crypto/tls\"\n\tt2 \"crypto/tls\"\n\t\"crypto/x509\"\n\t\"crypto/x509/pkix\"\n\t\"net/http\"\n\n\t\"example.com/gen\"\n"
 	type edge struct {
 		callee    string
 		arguments []CallArgument
 	}
 	value := func(namespace string) []ArgumentValue { return []ArgumentValue{{Namespace: namespace}} }
+	literals := func(values ...string) []ArgumentValue {
+		out := make([]ArgumentValue, len(values))
+		for i, v := range values {
+			out[i] = literalValue(v)
+		}
+		return out
+	}
+	none := []ArgumentValue{}
 	cases := []struct {
 		name string
 		body string
@@ -1107,6 +1118,81 @@ func TestGoStructLiteralOfAnImportedTypeIsALiteralEdge(t *testing.T) {
 		{
 			name: "local type, slice and map",
 			body: "type local struct{ A int }\n\nfunc f(c tls.Certificate) {\n\t_ = local{A: 1}\n\t_ = []tls.Certificate{c}\n\t_ = map[string]tls.Config{}\n}\n",
+		},
+		{
+			name: "empty literal has an empty list of arguments",
+			body: "func f() {\n\t_ = tls.Config{}\n}\n",
+			want: []edge{{"crypto//tls//Config", []CallArgument{}}},
+		},
+		{
+			name: "literal in a call argument",
+			body: "func f(a string) {\n\ttls.Listen(\"tcp\", a, &tls.Config{MinVersion: 1})\n}\n",
+			want: []edge{{"crypto//tls//Config", []CallArgument{{Name: "MinVersion", Values: literals("1")}}}},
+		},
+		{
+			name: "aliased import",
+			body: "func f() {\n\t_ = t2.Config{MinVersion: 1}\n}\n",
+			want: []edge{{"crypto//tls//Config", []CallArgument{{Name: "MinVersion", Values: literals("1")}}}},
+		},
+		{
+			name: "package level var",
+			body: "var cfg = tls.Config{MinVersion: 1}\n",
+			want: []edge{{"crypto//tls//Config", []CallArgument{{Name: "MinVersion", Values: literals("1")}}}},
+		},
+		{
+			name: "second type argument adds no edge",
+			body: "func f() {\n\t_ = gen.Pair[int, tls.Config]{}\n}\n",
+			want: []edge{{"example.com//gen//Pair", []CallArgument{}}},
+		},
+		{
+			name: "comment in a keyed element",
+			body: "func f() {\n\t_ = tls.Config{InsecureSkipVerify: // why\n\t\ttrue}\n\t_ = gen.Opt{A: /* c */ 1, B: 2}\n}\n",
+			want: []edge{
+				{"crypto//tls//Config", []CallArgument{{Name: "InsecureSkipVerify", Values: literals("true")}}},
+				{"example.com//gen//Opt", []CallArgument{{Name: "A", Values: literals("1")}, {Name: "B", Values: literals("2")}}},
+			},
+		},
+		{
+			name: "elided element of a slice, an array and a map",
+			body: "func f() {\n\t_ = []*tls.Config{{MinVersion: 1}}\n\t_ = [...]tls.Config{{MinVersion: 2}}\n\t_ = map[string]tls.Config{\"a\": {MinVersion: 3}}\n\t_ = map[gen.K]int{{A: 4}: 5}\n\t_ = [][]gen.Box[int]{{{V: 6}}}\n}\n",
+			want: []edge{
+				{"crypto//tls//Config", []CallArgument{{Name: "MinVersion", Values: literals("1")}}},
+				{"crypto//tls//Config", []CallArgument{{Name: "MinVersion", Values: literals("2")}}},
+				{"crypto//tls//Config", []CallArgument{{Name: "MinVersion", Values: literals("3")}}},
+				{"example.com//gen//K", []CallArgument{{Name: "A", Values: literals("4")}}},
+				{"example.com//gen//Box", []CallArgument{{Name: "V", Values: literals("6")}}},
+			},
+		},
+		{
+			name: "elided element in a field",
+			body: "func f() {\n\t_ = &tls.Config{Certificates: []tls.Certificate{{Leaf: nil}}}\n}\n",
+			want: []edge{
+				{"crypto//tls//Certificate", []CallArgument{{Name: "Leaf", Values: none}}},
+				{"crypto//tls//Config", []CallArgument{{Name: "Certificates", Values: none}}},
+			},
+		},
+		{
+			name: "literal of an imported map type",
+			body: "func f() {\n\t_ = http.Header{\"A\": {\"b\"}, key: \"c\"}\n\t_ = gen.M{\"k\": 1}\n}\n",
+			want: []edge{
+				{"net//http//Header", []CallArgument{{Values: none}, {Name: "key", Values: literals(`"c"`)}}},
+				{"example.com//gen//M", []CallArgument{{Values: literals("1")}}},
+			},
+		},
+		{
+			name: "operator that changes the value gives no value",
+			body: "func f(secure bool) {\n\t_ = tls.Config{InsecureSkipVerify: !secure, SessionTicketsDisabled: !false, MinVersion: -1, MaxVersion: ^0, Rand: +1}\n}\n",
+			want: []edge{{"crypto//tls//Config", []CallArgument{
+				{Name: "InsecureSkipVerify", Values: none},
+				{Name: "SessionTicketsDisabled", Values: none},
+				{Name: "MinVersion", Values: none},
+				{Name: "MaxVersion", Values: none},
+				{Name: "Rand", Values: literals("1")},
+			}}},
+		},
+		{
+			name: "dot import and local alias add no edge",
+			body: "type Alias = tls.Config\n\nfunc f() {\n\t_ = PSSOptions{SaltLength: 1}\n\t_ = Alias{MinVersion: 1}\n}\n",
 		},
 	}
 	for _, tc := range cases {
@@ -1151,6 +1237,53 @@ func TestSignatureMatchesAGoStructLiteral(t *testing.T) {
 	field, found := FindArgument(evidences[0].Arguments, -1, "MinVersion")
 	require.True(t, found)
 	assert.Equal(t, []ArgumentValue{{Namespace: "crypto//tls//VersionTLS10"}}, field.Values)
+}
+
+func TestGoStructLiteralKeepsAtMostTheFieldBudget(t *testing.T) {
+	var body strings.Builder
+	body.WriteString("func f() {\n\t_ = gen.List{")
+	for i := range maxObjectProperties + 10 {
+		_, err := fmt.Fprintf(&body, "%d, ", i)
+		require.NoError(t, err)
+	}
+	body.WriteString("}\n}\n")
+	cg := buildAndClose(t, goLanguage(t), "a.go", goFile("\t\"example.com/gen\"\n", body.String()))
+
+	literal := referencesOf(cg, CallLiteral)
+	require.Len(t, literal, 1)
+	require.Len(t, literal[0].Arguments, maxObjectProperties)
+	assert.Equal(t, []ArgumentValue{literalValue(fmt.Sprint(maxObjectProperties - 1))}, literal[0].Arguments[maxObjectProperties-1].Values)
+	assert.Empty(t, cg.Truncations(), "the budget is a limit of the model")
+}
+
+func TestGoElidedLiteralHasItsOwnSite(t *testing.T) {
+	source := goFile("\t\"crypto/tls\"\n", "func f() {\n\t_ = []*tls.Config{{MinVersion: 1}, {MinVersion: 2}}\n}\n")
+	cg := buildAndClose(t, goLanguage(t), "a.go", source)
+
+	literal := referencesOf(cg, CallLiteral)
+	require.Len(t, literal, 2)
+	for i, text := range []string{"{MinVersion: 1}", "{MinVersion: 2}"} {
+		assert.Equal(t, text, literal[i].Text)
+		assert.Equal(t, "tls", literal[i].Receiver)
+		assert.Equal(t, "Config", literal[i].Method)
+	}
+	assert.NotEqual(t, literal[0].Site, literal[1].Site)
+}
+
+func TestSignatureEvidenceTellsALiteralFromACall(t *testing.T) {
+	source := goFile("\t\"crypto/tls\"\n", "func f(a string) {\n\ttls.Dial(\"tcp\", a, &tls.Config{})\n}\n")
+	cg := buildAndClose(t, goLanguage(t), "a.go", source)
+
+	matcher, err := NewSignatureMatcher([]*callgraphv1.Signature{callSignature("tls", core.LanguageCodeGo, MatchAny, "crypto/tls/*")})
+	require.NoError(t, err)
+	results, err := matcher.MatchSignatures(cg)
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	kinds := map[string]CallKind{}
+	for _, evidence := range results[0].MatchedConditions[0].Evidences {
+		kinds[evidence.Callee.Namespace] = evidence.Kind
+	}
+	assert.Equal(t, map[string]CallKind{"crypto//tls//Config": CallLiteral, "crypto//tls//Dial": CallCall}, kinds)
 }
 
 func TestJavaChainGivesTheFirstCallItsOwnArguments(t *testing.T) {

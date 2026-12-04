@@ -34,6 +34,7 @@ var goProfile = languageProfile{
 		"type_conversion_expression": goTypeConversionProcessor,
 		"type_identifier":            skippedProcessor,
 		"type_switch_statement":      goBindingProcessor,
+		"unary_expression":           goUnaryProcessor,
 		"var_spec":                   goBindingProcessor,
 	},
 	literals: map[string]bool{
@@ -337,31 +338,75 @@ func goCallExpressionProcessor(callNode *sitter.Node, treeData []byte, currentNa
 
 // goCompositeLiteralProcessor adds a literal edge for a composite literal
 // of an imported type, as crypto//tls//Config for &tls.Config{MinVersion:
-// v}. Each element is an argument of the edge, and a keyed element has the
-// field as its Name. The value of the literal is the type. A literal of a
-// type of the package, a slice or a map adds no edge and gives no value. It
-// processes the children as skipResultsProcessor does, so each other edge
-// stays as it is.
+// v}. The value of the literal is the type. A slice, an array or a map
+// literal adds an edge for each element whose type the source elides, as
+// {MinVersion: 1} in []*tls.Config{{MinVersion: 1}}, and gives no value. A
+// literal of a type of the package adds no edge and gives no value. It
+// processes the children as skipResultsProcessor does, so it adds no other
+// edge.
+//
+// Known uncovered cases, which add no edge: a type of a dot import, as
+// PSSOptions{} after import . "crypto/rsa"; a local alias of an imported
+// type, as Alias{} after type Alias = tls.Config. A field that a later
+// statement sets, as c.MinVersion = v after c := tls.Config{}, is no
+// argument of the edge.
 func goCompositeLiteralProcessor(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
-	if node == nil {
-		return newProcessorResult()
-	}
-	typeNode, callee, ok := goImportedType(node.ChildByFieldName("type"), treeData, currentNamespace, callGraph)
-	if !ok {
-		return skipResultsProcessor(node, treeData, currentNamespace, callGraph, metadata)
-	}
-
-	walk := goLiteralWalk{body: node.ChildByFieldName("body"), scope: metadata.scope}
-	processChildrenWith(node, treeData, currentNamespace, callGraph, metadata, walk.child)
-
-	ref := callGraph.reference(callee, CallLiteral, typeNode, walk.fields)
-	ref.Receiver = typeNode.ChildByFieldName("package").Content(treeData)
-	ref.Method = typeNode.ChildByFieldName("name").Content(treeData)
-	callGraph.addCall(currentNamespace, nil, ref)
-
 	result := newProcessorResult()
-	result.addAssignments(callGraph.importedValue(callee))
+	if node == nil {
+		return result
+	}
+	literal := goLiteral{node: node, typeNode: node.ChildByFieldName("type"), body: node.ChildByFieldName("body")}
+	if callee, ok := literal.process(treeData, currentNamespace, callGraph, metadata); ok {
+		result.addAssignments(callGraph.importedValue(callee))
+	}
 	return result
+}
+
+// goLiteral is a composite literal, or a literal value whose type the
+// source elides. node is the node that holds the children: the composite
+// literal, or the elided literal value, which is then also the body.
+type goLiteral struct {
+	node     *sitter.Node
+	typeNode *sitter.Node
+	body     *sitter.Node
+	elided   bool
+}
+
+// process processes the children of the literal and adds its edge. It
+// returns the callee of the edge.
+func (l goLiteral) process(treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) (string, bool) {
+	walk := goLiteralWalk{body: l.body, scope: metadata.scope}
+	qualified, callee, typed := goImportedType(l.typeNode, treeData, currentNamespace, callGraph)
+	if typed {
+		walk.fields = []CallArgument{}
+	} else {
+		walk.elementType, walk.keyType = goElementTypes(l.typeNode)
+		if walk.elementType == nil && walk.keyType == nil {
+			skipResultsProcessor(l.node, treeData, currentNamespace, callGraph, metadata)
+			return "", false
+		}
+	}
+	walk.typed = typed
+	if l.elided {
+		processChildrenWith(l.body, treeData, currentNamespace, callGraph, metadata, walk.element)
+	} else {
+		processChildrenWith(l.node, treeData, currentNamespace, callGraph, metadata, walk.child)
+	}
+	if !typed {
+		return "", false
+	}
+
+	// The site of a literal whose type the source elides is the literal
+	// value, so each element has its own site.
+	site := qualified
+	if l.elided {
+		site = l.body
+	}
+	ref := callGraph.reference(callee, CallLiteral, site, walk.fields)
+	ref.Receiver = qualified.ChildByFieldName("package").Content(treeData)
+	ref.Method = qualified.ChildByFieldName("name").Content(treeData)
+	callGraph.addCall(currentNamespace, nil, ref)
+	return callee, true
 }
 
 // goImportedType returns the qualified type of a composite literal and its
@@ -374,20 +419,66 @@ func goImportedType(typeNode *sitter.Node, treeData []byte, currentNamespace str
 		return nil, "", false
 	}
 	pkg, name := typeNode.ChildByFieldName("package"), typeNode.ChildByFieldName("name")
-	if pkg == nil || name == nil || !callGraph.importName(pkg.Content(treeData), currentNamespace) {
+	if pkg == nil || name == nil {
 		return nil, "", false
 	}
-	callee, ok := goTypeNamespace(typeNode, treeData, currentNamespace, callGraph)
-	return typeNode, callee, ok
+	pkgName := pkg.Content(treeData)
+	binding, ok := searchSymbolInScopeChain(pkgName, currentNamespace, callGraph)
+	if !ok || !callGraph.imported(binding.Namespace) {
+		return nil, "", false
+	}
+	return typeNode, goBoundNamespace(pkgName, binding, pkg, currentNamespace, callGraph) + namespaceSeparator + name.Content(treeData), true
 }
 
-// goLiteralWalk processes the children of a composite literal as
-// processChildren does, and keeps an argument for each element, at most
-// maxObjectProperties. The limit is one of the model and records nothing.
+// goElementTypes returns the types of the elements and of the keys of a
+// slice, an array or a map type, when a literal value of the type can
+// hold an imported type. A pointer type of an element gives the type it
+// points to, as tls.Config for []*tls.Config.
+func goElementTypes(typeNode *sitter.Node) (*sitter.Node, *sitter.Node) {
+	if typeNode == nil {
+		return nil, nil
+	}
+	switch typeNode.Type() {
+	case "slice_type", "array_type", "implicit_length_array_type":
+		return goElidedType(typeNode.ChildByFieldName("element")), nil
+	case "map_type":
+		return goElidedType(typeNode.ChildByFieldName("value")), goElidedType(typeNode.ChildByFieldName("key"))
+	}
+	return nil, nil
+}
+
+func goElidedType(typeNode *sitter.Node) *sitter.Node {
+	if typeNode != nil && typeNode.Type() == "pointer_type" {
+		typeNode = typeNode.NamedChild(0)
+	}
+	if typeNode == nil {
+		return nil
+	}
+	switch typeNode.Type() {
+	case "qualified_type", "generic_type", "slice_type", "array_type", "implicit_length_array_type", "map_type":
+		return typeNode
+	}
+	return nil
+}
+
+// goLiteralWalk processes the children of a literal as processChildren
+// does. A literal of an imported type keeps an argument for each element,
+// at most maxObjectProperties. The limit is one of the model and records
+// nothing. A slice, an array or a map literal processes each element whose
+// type the source elides as a literal of the element type.
 type goLiteralWalk struct {
 	body   *sitter.Node
 	scope  scopeID
+	typed  bool
 	fields []CallArgument
+
+	elementType *sitter.Node
+	keyType     *sitter.Node
+
+	// key and value are the parts of the keyed element that the walk
+	// processes, and valueResult the result of its value.
+	key, value  *sitter.Node
+	valueResult processorResult
 }
 
 func (w *goLiteralWalk) child(child *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
@@ -397,56 +488,124 @@ func (w *goLiteralWalk) child(child *sitter.Node, treeData []byte, currentNamesp
 	return processChildrenWith(child, treeData, currentNamespace, callGraph, metadata, w.element)
 }
 
-// element adds the argument of an element: a keyed element, as
+// element processes an element of the body: a keyed element, as
 // MinVersion: v, or a positional one.
 func (w *goLiteralWalk) element(element *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
 	switch element.Type() {
 	case "keyed_element":
-		parts := ts.NamedChildren(element)
-		if len(parts) != 2 {
+		key, value, ok := goKeyedParts(element, callGraph.profile.ignored)
+		if !ok {
 			break
 		}
-		var valueResult processorResult
-		result := processChildrenWith(element, treeData, currentNamespace, callGraph, metadata, func(part *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
-			partResult := processNode(part, treeData, currentNamespace, callGraph, metadata)
-			if part.Equal(parts[1]) {
-				valueResult = partResult
-			}
-			return partResult
-		})
-		w.add(goFieldName(parts[0], treeData), parts[1], valueResult, treeData, currentNamespace, callGraph)
+		w.key, w.value, w.valueResult = key, value, newProcessorResult()
+		result := processChildrenWith(element, treeData, currentNamespace, callGraph, metadata, w.part)
+		w.add(goFieldName(key, treeData), value, w.valueResult, treeData, currentNamespace, callGraph)
 		return result
 	case "literal_element":
-		result := processNode(element, treeData, currentNamespace, callGraph, metadata)
+		result := w.item(element, w.elementType, treeData, currentNamespace, callGraph, metadata)
 		w.add("", element, result, treeData, currentNamespace, callGraph)
 		return result
 	}
 	return processNode(element, treeData, currentNamespace, callGraph, metadata)
 }
 
+func (w *goLiteralWalk) part(part *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
+	switch {
+	case part.Equal(w.key):
+		return w.item(part, w.keyType, treeData, currentNamespace, callGraph, metadata)
+	case part.Equal(w.value):
+		w.valueResult = w.item(part, w.elementType, treeData, currentNamespace, callGraph, metadata)
+		return w.valueResult
+	}
+	return processNode(part, treeData, currentNamespace, callGraph, metadata)
+}
+
+// item processes an element, or the key of a keyed element. A literal
+// value in it is a literal of typeNode.
+func (w *goLiteralWalk) item(element, typeNode *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
+	value := goElementValue(element)
+	if typeNode == nil || value.Equal(element) || value.Type() != "literal_value" {
+		return processNode(element, treeData, currentNamespace, callGraph, metadata)
+	}
+	elided := goLiteral{node: value, typeNode: typeNode, body: value, elided: true}
+	return processChildrenWith(element, treeData, currentNamespace, callGraph, metadata, elided.child)
+}
+
+func (l goLiteral) child(child *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
+	if !child.Equal(l.node) {
+		return processNode(child, treeData, currentNamespace, callGraph, metadata)
+	}
+	l.process(treeData, currentNamespace, callGraph, metadata)
+	return newProcessorResult()
+}
+
+// add keeps the argument of an element of a literal of an imported type.
+// A literal value in the element gives no value: its type is not known.
 func (w *goLiteralWalk) add(name string, element *sitter.Node, result processorResult, treeData []byte, currentNamespace string, callGraph *CallGraph) {
-	if len(w.fields) >= maxObjectProperties {
+	if !w.typed || len(w.fields) >= maxObjectProperties {
 		return
 	}
-	value := element
-	if element.Type() == "literal_element" && element.NamedChildCount() == 1 {
-		value = element.NamedChild(0)
+	argument := CallArgument{Values: []ArgumentValue{}}
+	if value := goElementValue(element); value.Type() != "literal_value" {
+		argument = callGraph.assignmentGraph.argumentOf(callGraph.valuesOf(value, result, treeData, currentNamespace, w.scope))
 	}
-	argument := callGraph.assignmentGraph.argumentOf(callGraph.valuesOf(value, result, treeData, currentNamespace, w.scope))
 	argument.Name = name
 	w.fields = append(w.fields, argument)
 }
 
-// goFieldName returns the field that the key of a keyed element names. A
-// key that is no name, as in a map literal, names none.
-func goFieldName(key *sitter.Node, treeData []byte) string {
-	if key.Type() == "literal_element" && key.NamedChildCount() == 1 {
-		key = key.NamedChild(0)
+// goKeyedParts returns the key and the value of a keyed element. A
+// comment between them is no part.
+func goKeyedParts(element *sitter.Node, ignored map[string]bool) (*sitter.Node, *sitter.Node, bool) {
+	var key, value *sitter.Node
+	for i := 0; i < int(element.NamedChildCount()); i++ {
+		part := element.NamedChild(i)
+		switch {
+		case ignored[part.Type()]:
+		case key == nil:
+			key = part
+		case value == nil:
+			value = part
+		default:
+			return nil, nil, false
+		}
 	}
+	return key, value, value != nil
+}
+
+// goElementValue returns the expression of an element, as v in the
+// literal element of MinVersion: v.
+func goElementValue(element *sitter.Node) *sitter.Node {
+	if element.Type() == "literal_element" && element.NamedChildCount() == 1 {
+		return element.NamedChild(0)
+	}
+	return element
+}
+
+// goFieldName returns the field that the key of a keyed element names. The
+// type of the literal can be a map, so a name can be a key expression, as
+// key in http.Header{key: v}. A key that is no name names none.
+func goFieldName(key *sitter.Node, treeData []byte) string {
+	key = goElementValue(key)
 	if key.Type() == "identifier" || key.Type() == "field_identifier" {
 		return key.Content(treeData)
 	}
 	return ""
+}
+
+// goUnaryProcessor gives the values of the operand of &, * and +, as
+// crypto//tls//Config for &tls.Config{}. An operator that changes the
+// value gives no value, as ! in !secure, - in -1, ^ in ^mask, or <- in <-ch.
+func goUnaryProcessor(node *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph, metadata processorMetadata) processorResult {
+	if node == nil {
+		return newProcessorResult()
+	}
+	if operator := node.ChildByFieldName("operator"); operator != nil {
+		switch operator.Type() {
+		case "&", "*", "+":
+			return emptyProcessor(node, treeData, currentNamespace, callGraph, metadata)
+		}
+	}
+	return skipResultsProcessor(node, treeData, currentNamespace, callGraph, metadata)
 }
 
 // goSelectorProcessor gives the value of a selector in a value position. A
@@ -617,10 +776,18 @@ func goTypeNamespace(typeNode *sitter.Node, treeData []byte, currentNamespace st
 // type of the package, keeps its name.
 func goNameNamespace(nameNode *sitter.Node, treeData []byte, currentNamespace string, callGraph *CallGraph) string {
 	name := nameNode.Content(treeData)
-	if binding, ok := searchSymbolInScopeChain(name, currentNamespace, callGraph); ok {
-		if targets := callGraph.receiverTargets(binding.Namespace, currentNamespace, nameNode); len(targets) > 0 {
-			return targets[0].Namespace
-		}
+	binding, ok := searchSymbolInScopeChain(name, currentNamespace, callGraph)
+	if !ok {
+		return name
+	}
+	return goBoundNamespace(name, binding, nameNode, currentNamespace, callGraph)
+}
+
+// goBoundNamespace returns the first value of the binding of a name, or
+// the name when the binding has no value.
+func goBoundNamespace(name string, binding *assignmentNode, nameNode *sitter.Node, currentNamespace string, callGraph *CallGraph) string {
+	if targets := callGraph.receiverTargets(binding.Namespace, currentNamespace, nameNode); len(targets) > 0 {
+		return targets[0].Namespace
 	}
 	return name
 }

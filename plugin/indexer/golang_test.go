@@ -87,6 +87,11 @@ func TestFileIndexGo(t *testing.T) {
 		}
 		assert.Equal(t, []string{"c.Add", "c.Add"}, texts)
 	})
+	t.Run("a struct literal of an imported type adds no call", func(t *testing.T) {
+		for _, call := range ix.Calls {
+			assert.NotEqual(t, "DB", call.Method, call.Callee)
+		}
+	})
 	t.Run("a call has its arguments", func(t *testing.T) {
 		for _, call := range ix.Calls {
 			if call.Callee == "run" {

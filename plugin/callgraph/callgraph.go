@@ -102,7 +102,12 @@ const (
 	// CallLiteral is a Go composite literal of an imported type, as
 	// tls.Config{MinVersion: tls.VersionTLS12}. The callee is the type, the
 	// site is the type, and each field is an argument: a keyed field has
-	// its Name. It calls no code.
+	// its Name. It calls no code. An element of a slice, an array or a map
+	// literal whose type the source elides, as {MinVersion: 1} in
+	// []*tls.Config{{MinVersion: 1}}, has the literal value as its site.
+	// The file cannot tell a struct type from an imported map or slice
+	// type, so a Name can be a key expression, as key in
+	// http.Header{key: v}.
 	CallLiteral CallKind = "literal"
 
 	// CallSynthetic is an edge that no call in the source makes: from the
