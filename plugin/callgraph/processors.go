@@ -189,8 +189,11 @@ func processChildrenWith(node *sitter.Node, treeData []byte, currentNamespace st
 		result := process(child, treeData, currentNamespace, callGraph, childMetadata)
 		childrenResults.addResults(result)
 		if result.object != nil || result.operands != nil {
-			if value := callGraph.valueChild(node); value != nil && child.Equal(value) {
+			switch value := callGraph.valueChild(node); {
+			case value != nil && child.Equal(value):
 				childrenResults.object = result.object
+				childrenResults.operands = result.operands
+			case callGraph.profile.passesValue(node):
 				childrenResults.operands = result.operands
 			}
 		}
@@ -654,11 +657,10 @@ func (cg *CallGraph) computedValues(expression *sitter.Node, treeData []byte) ([
 	}
 	p := cg.profile
 	switch nodeType := expression.Type(); {
+	case p.passesValue(expression):
+		return nil, false
 	case p.unary[nodeType] && expression.ChildCount() > 0 && expression.NamedChildCount() > 0:
-		switch expression.Child(0).Type() {
-		case "+", "&", "*":
-			return nil, false
-		case "-":
+		if expression.Child(0).Type() == "-" {
 			operand := cg.unwrap(expression.NamedChild(int(expression.NamedChildCount()) - 1))
 			if text := operand.Content(treeData); p.literals[operand.Type()] && text != "" && (text[0] == '.' || text[0] >= '0' && text[0] <= '9') {
 				return []*assignmentNode{newAssignmentGraphNode("-"+text, operand)}, true
@@ -674,6 +676,20 @@ func (cg *CallGraph) computedValues(expression *sitter.Node, treeData []byte) ([
 		return []*assignmentNode{}, true
 	}
 	return nil, false
+}
+
+// passesValue reports that node is a unary operator that gives the value of
+// its operand: a unary +, and the & and * of Go. Such an operator gives on
+// the operands of a choice, as +(flag ? 1024 : 2048).
+func (p *languageProfile) passesValue(node *sitter.Node) bool {
+	if !p.unary[node.Type()] || node.ChildCount() == 0 || node.NamedChildCount() == 0 {
+		return false
+	}
+	switch node.Child(0).Type() {
+	case "+", "&", "*":
+		return true
+	}
+	return false
 }
 
 // interpolated reports that a string literal holds an interpolation.
