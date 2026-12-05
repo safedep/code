@@ -33,6 +33,7 @@ type ArgumentValue struct {
 - A comment in an argument list takes no place. `f(/* salt */ a, b)` has two arguments.
 - Parentheses give the value of the expression in them, and a comment in them changes nothing.
   `f((/* size */ bits))` gives the values of `bits`.
+- A sequence gives the value of its last item. `f((0, 'md5'))` gives `'md5'`.
 - A spread, as `*args`, `**kwargs` or `...x`, takes one place. An argument after it can have another
   position at run time.
 
@@ -62,14 +63,15 @@ length, ok := options.Property("modulusLength")
 `Values` holds the terminal values of the argument:
 
 - a literal, as `2048` or `"RSA"`, with `Literal` set. A minus on a number literal gives the negative
-  literal, as `-1`;
+  literal, as `-1`. A unary plus gives the values of its operand, as `4096` for `+4096`;
 - a call or a name of an import, as `crypto//elliptic//P256` for `elliptic.P256()` and
   `crypto//rand//Reader` for `rand.Reader`;
 - the type of a Go composite literal of an imported type, as `crypto//tls//Config` for
   `&tls.Config{...}`;
 - a qualified Java constant, as `org//example//Names//TLS` for `Names.TLS`;
 - the values of a local name that the same function or the file sets, as `2048` for `bits` after
-  `bits := 2048` in Go;
+  `bits := 2048` in Go. A copy of a name gives the values of that name, as `2048` for `n0` after
+  `const bits = 2048; const n0 = bits`;
 - the values of each operand of `||`, `&&` and `??` in JavaScript and of `or` and `and` in Python,
   and of each branch of a conditional expression, as `1024` and `2048` for `flag ? 1024 : 2048`. Each
   operand gives the values that it gives as an argument. The condition gives no value;
@@ -81,14 +83,17 @@ values than the model keeps. It never means that the value is absent. These give
 - an operator that computes a new value, as `!secure`, `~mask`, `^mask`, `-x`, `<-ch`, `1024 * 2`,
   `1 << 11` or `"sha" + "1"`, a string with an interpolation, as `` `md${n}` `` or `f"sha{n}"`, an
   index or a subscript, as `sizes[1]`, and a switch expression of Java;
+- a function, as `() => 7`, `function () { ... }`, `lambda: 7` or `() -> 7`. The body of a function is
+  not its value;
 - a choice with an operand that gives no value, as `flag ? bits : 2048` after `bits /= 4`,
-  `weak ? pick() : 'sha256'` or `process.env.ALG || 'sha256'`. The program can take that operand;
+  `weak ? pick() : 'sha256'`, `process.env.ALG || 'sha256'` or `flag ? () => 7 : 2`. The program can
+  take that operand;
 - a name that a declaration of an inner scope hides, as a parameter, a loop variable, a `with` or
   `catch` target, a lambda parameter or a destructured name of the same name as an outer variable;
 - a name that a write of unknown value sets, as `n = pick()`, `n *= 2`, `n++`, `[m] = list`,
-  `k, j = load()`, `for (w of list)`, a choice that gives no value, as `n = flag ? bits : 2048` after
-  `bits /= 4`, or, in Go, `fill(&n)`. The order of the writes is not modelled,
-  so the name gives no value for every use. In JavaScript and Java, a write in another function to
+  `k, j = load()`, `for (w of list)`, a write of a value that gives no value as an argument, as
+  `n = flag ? bits : 2048` or `n0 = bits` after `bits /= 4`, or `h = () => 7`, or, in Go, `fill(&n)`.
+  The order of the writes is not modelled, so the name gives no value for every use. In JavaScript and Java, a write in another function to
   a name of an outer namespace or to a field joins its values to the name, as `4096` and `512` for
   `bits` after `let bits = 4096; function never() { bits = 512 }`, and a write of unknown value
   there makes the name give no value.
@@ -206,8 +211,9 @@ Every language:
 - A name with two writes has two values. The order of the writes is not modelled, so a use before a
   later write gives the earlier value alone, as `n` in a loop that uses `n` and then sets
   `n = 1024`, or in a deferred function or a closure that runs after the write.
-- A choice that sets a name reads only the writes before it. So `n` in
-  `const n = flag ? bits : 2048; bits /= 4` gives `4096` and `2048`.
+- A write of a name reads only the writes before it of the names in its value. So `n` in
+  `const n = flag ? bits : 2048; bits /= 4` gives `4096` and `2048`, and `n0` in
+  `const n0 = bits; bits /= 4` gives `4096`.
 - An alias of an object, as `o4 = o3`, is not followed: a write to a member of `o4` leaves the object of
   `o3` as it is. A call that changes an object, as `Object.assign(o, ...)`, `o.update(...)` or
   `mutate(o)`, and `delete o.x` leave the properties stale.

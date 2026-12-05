@@ -37,6 +37,7 @@ var graphHashes = map[string]string{
 	"17/20": "598d919aebd4ef876017f8be47f6412465e22bc63848f76b35b6225882be47a6",
 	"18/20": "598d919aebd4ef876017f8be47f6412465e22bc63848f76b35b6225882be47a6",
 	"19/20": "598d919aebd4ef876017f8be47f6412465e22bc63848f76b35b6225882be47a6",
+	"20/20": "598d919aebd4ef876017f8be47f6412465e22bc63848f76b35b6225882be47a6",
 }
 
 // resultHashes records the hash of the reach results of every case for
@@ -58,6 +59,7 @@ var resultHashes = map[string]string{
 	"17/20/6": "0a7c648fcbfbb282c6c13f29dee62920f4123290ad2e2aef2738c8a756a9e343",
 	"18/20/6": "0a7c648fcbfbb282c6c13f29dee62920f4123290ad2e2aef2738c8a756a9e343",
 	"19/20/6": "0a7c648fcbfbb282c6c13f29dee62920f4123290ad2e2aef2738c8a756a9e343",
+	"20/20/6": "0a7c648fcbfbb282c6c13f29dee62920f4123290ad2e2aef2738c8a756a9e343",
 }
 
 // summaryHashes records the hash of the golden summaries of the cases for
@@ -80,6 +82,7 @@ var summaryHashes = map[string]string{
 	"17/20/3": "e5d34cb3bb13feed1a4f29725bc572a00796fea07ce96890ce59f985bdf243bd",
 	"18/20/3": "909514a3ab4aea25921ed5252825862a2c25d04c06a1b846e1074e34c1076f6f",
 	"19/20/3": "501271abc8a34657913a08069106cab2788cba71955e6a9e3c323ef277f341a2",
+	"20/20/3": "cce44c39bf8805954ade0a1e230f3a27d1c2cf7c64449b7734512b2bd1200ed1",
 }
 
 func TestGraphHashFollowsVersion(t *testing.T) {

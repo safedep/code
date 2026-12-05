@@ -181,19 +181,23 @@ func processChildrenWith(node *sitter.Node, treeData []byte, currentNamespace st
 	childMetadata := metadata
 	childMetadata.processingDepth++
 
+	// A transparent node gives the results of its value child alone, as 'md5'
+	// for (0, 'md5').
+	value := callGraph.valueChild(node)
 	for i := 0; i < int(node.ChildCount()); i++ {
 		if callGraph.stopped() {
 			break
 		}
 		child := node.Child(i)
 		result := process(child, treeData, currentNamespace, callGraph, childMetadata)
-		childrenResults.addResults(result)
-		if result.object != nil || result.operands != nil {
-			switch value := callGraph.valueChild(node); {
-			case value != nil && child.Equal(value):
-				childrenResults.object = result.object
-				childrenResults.operands = result.operands
-			case callGraph.profile.passesValue(node):
+		switch {
+		case value != nil && child.Equal(value):
+			childrenResults.addResults(result)
+			childrenResults.object = result.object
+			childrenResults.operands = result.operands
+		case value == nil:
+			childrenResults.addResults(result)
+			if callGraph.profile.passesValue(node) {
 				childrenResults.operands = result.operands
 			}
 		}
@@ -556,16 +560,20 @@ func resolveCallArguments(argumentsListNode *sitter.Node, treeData []byte, curre
 }
 
 // valuesOf returns the terminal values of an argument, a property or a
-// field from its expression and the result of its processor. A qualified
-// name of the profile gives the value of qualifiedValues. An operator that
-// computes a new value gives the value of computedValues. A local name that
-// the overlay holds gives the values of the overlay, and a name of the
-// assignment graph the values of boundValues. A choice gives the values of
-// each operand, as the operand gives them in an argument, and gives no value
-// when one operand gives none: a choice with a branch of unknown value can
-// take that branch.
+// field from its expression and the result of its processor. An operator
+// that gives the value of its operand, as +bits, gives the values of the
+// operand. A qualified name of the profile gives the value of
+// qualifiedValues. An operator that computes a new value gives the value of
+// computedValues. A local name that the overlay holds gives the values of
+// the overlay, and a name of the assignment graph the values of
+// boundValues. A choice gives the values of each operand, as the operand
+// gives them in an argument, and gives no value when one operand gives
+// none: a choice with a branch of unknown value can take that branch.
 func (cg *CallGraph) valuesOf(expression *sitter.Node, result processorResult, treeData []byte, currentNamespace string, scope scopeID) []*assignmentNode {
 	expression = cg.unwrap(expression)
+	for depth := 0; expression != nil && cg.profile.passesValue(expression) && depth <= maxMemberExpressionDepth; depth++ {
+		expression = cg.unwrap(expression.NamedChild(int(expression.NamedChildCount()) - 1))
+	}
 	if values, ok := cg.qualifiedValues(expression, treeData, currentNamespace); ok {
 		return values
 	}
@@ -650,7 +658,8 @@ func (cg *CallGraph) qualifiedValues(expression *sitter.Node, treeData []byte, c
 // literal gives the negative literal, as -1. Any other unary operator that
 // changes the value, as !x, ~x, ^x, -x or <-ch, a binary operator, as
 // 1024 * 2, 1 << 11 or "sha" + "1", a string with an interpolation, as
-// `md${n}`, and an opaque node of the profile, as sizes[1], give no value. It reports false for any other expression,
+// `md${n}`, an opaque node of the profile, as sizes[1], and a function, as
+// () => 7, give no value. It reports false for any other expression,
 // and for an operator that gives the value of an operand: a unary +, the &
 // and * of Go, and the ||, && and ?? of JavaScript.
 func (cg *CallGraph) computedValues(expression *sitter.Node, treeData []byte) ([]*assignmentNode, bool) {
@@ -674,7 +683,7 @@ func (cg *CallGraph) computedValues(expression *sitter.Node, treeData []byte) ([
 			return nil, false
 		}
 		return []*assignmentNode{}, true
-	case p.strings.literals[nodeType] && p.interpolated(expression), p.opaque[nodeType]:
+	case p.strings.literals[nodeType] && p.interpolated(expression), p.opaque[nodeType], p.functionLiterals[nodeType]:
 		return []*assignmentNode{}, true
 	}
 	return nil, false

@@ -52,6 +52,12 @@ func kotlinLanguage(t *testing.T) core.Language {
 	return language
 }
 
+func rubyLanguage(t *testing.T) core.Language {
+	language, err := lang.NewRubyLanguage()
+	require.NoError(t, err)
+	return language
+}
+
 // buildFromSource builds the call graph of source. The tree lives until the
 // end of the test, so the test can read the nodes of the graph.
 func truncationKinds(cg *CallGraph) []TruncationKind {

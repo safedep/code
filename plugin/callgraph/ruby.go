@@ -24,7 +24,7 @@ var rubyProfile = shapedProfile(languageProfile{
 	},
 	collections:  map[string]bool{"array": true},
 	ignored:      map[string]bool{"comment": true, "alias": true},
-	transparent:  map[string]childPosition{"parenthesized_statements": firstChild},
+	transparent:  map[string]childPosition{"parenthesized_statements": lastChild},
 	argumentList: "argument_list",
 	strings:      stringShape{interpolations: map[string]bool{"interpolation": true}},
 	processors: map[string]nodeProcessor{
